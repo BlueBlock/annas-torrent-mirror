@@ -35,24 +35,44 @@
       <span class="kbd-hint" aria-hidden="true">/</span>
     </div>
   </div>
+
+  <div class="tier-filters" role="group" aria-label="Filter by seeder health">
+    <button type="button" class="tier-pill" data-tier-filter="all" aria-pressed="true">All</button>
+    <button type="button" class="tier-pill" data-tier-filter="low" aria-pressed="false">
+      <span class="dot dot-low" aria-hidden="true"></span> &lt;4 seeders
+    </button>
+    <button type="button" class="tier-pill" data-tier-filter="zero" aria-pressed="false">
+      <span class="dot dot-critical" aria-hidden="true"></span> 0 seeders
+    </button>
+    <button type="button" class="tier-pill" data-tier-filter="healthy" aria-pressed="false">
+      <span class="dot dot-healthy" aria-hidden="true"></span> &ge;4 seeders
+    </button>
+  </div>
 </div>
 
 <div class="table-shell">
-  <table class="data-table">
+  <table class="data-table" data-filterable="1">
     <thead>
       <tr>
-        <th>Torrent</th>
-        <th>Added</th>
-        <th class="col-right">Size</th>
-        <th class="col-right">Files</th>
+        <th><button type="button" class="sort-btn" data-sort-key="name">Torrent</button></th>
+        <th><button type="button" class="sort-btn" data-sort-key="added">Added</button></th>
+        <th class="col-right"><button type="button" class="sort-btn" data-sort-key="size" data-sort-type="num">Size</button></th>
+        <th class="col-right"><button type="button" class="sort-btn" data-sort-key="files" data-sort-type="num">Files</button></th>
         <th>Kind</th>
-        <th>Swarm</th>
+        <th><button type="button" class="sort-btn" data-sort-key="seeders" data-sort-type="num">Swarm</button></th>
         <th class="col-right">Actions</th>
       </tr>
     </thead>
     <tbody id="groupTableBody">
       {% for t in torrents %}
-      <tr data-filter-text="{{ t.display_name }} {{ t.btih }} {{ t.metadata_label }}">
+      <tr
+        data-filter-text="{{ t.display_name }} {{ t.btih }} {{ t.metadata_label }}"
+        data-sort-name="{{ t.display_name }}"
+        data-sort-added="{{ t.added_date }}"
+        data-sort-size="{{ t.data_size }}"
+        data-sort-files="{{ t.num_files }}"
+        data-sort-seeders="{{ t.seeders }}"
+        data-sort-leechers="{{ t.leechers }}">
         <td class="{% if t.obsolete %}is-obsolete{% endif %}">
           <a class="torrent-link" href="/stats/{{ t.btih }}">{{ t.display_name }}</a>
         </td>

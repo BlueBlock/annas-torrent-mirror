@@ -141,25 +141,114 @@
     });
   }
 
-  function initClientFilter() {
-    const input = document.getElementById("groupQuickFilter");
-    const tbody = document.getElementById("groupTableBody");
+  function initCatalogFilters() {
+    const quickInput = document.getElementById("groupQuickFilter");
     const counter = document.getElementById("groupVisibleCount");
-    if (!input || !tbody) return;
+    const tierButtons = Array.from(document.querySelectorAll("[data-tier-filter]"));
+    const emptyTierEl = document.getElementById("tierFilterEmpty");
+    const tables = Array.from(document.querySelectorAll("table.data-table[data-filterable]"));
+    if (tables.length === 0) return;
 
-    const rows = Array.from(tbody.querySelectorAll("tr"));
-    input.addEventListener("input", () => {
-      const q = input.value.trim().toLowerCase();
-      let visible = 0;
-      for (const row of rows) {
-        const hay = (row.getAttribute("data-filter-text") || "").toLowerCase();
-        const match = !q || hay.includes(q);
-        row.style.display = match ? "" : "none";
-        if (match) visible += 1;
+    let activeTier = "all";
+
+    function matchesTier(row, tier) {
+      const seeders = Number(row.getAttribute("data-sort-seeders") || "0");
+      if (tier === "low") return seeders < 4;
+      if (tier === "zero") return seeders === 0;
+      if (tier === "healthy") return seeders >= 4;
+      return true;
+    }
+
+    function applyFilters() {
+      const q = quickInput ? quickInput.value.trim().toLowerCase() : "";
+      let totalVisible = 0;
+
+      for (const table of tables) {
+        const tbody = table.tBodies[0];
+        if (!tbody) continue;
+        let tableVisible = 0;
+
+        for (const row of Array.from(tbody.rows)) {
+          const hay = (row.getAttribute("data-filter-text") || "").toLowerCase();
+          const matchText = !q || hay.includes(q);
+          const matchTier = matchesTier(row, activeTier);
+          const visible = matchText && matchTier;
+          row.style.display = visible ? "" : "none";
+          if (visible) {
+            tableVisible += 1;
+            totalVisible += 1;
+          }
+        }
+
+        const section = table.closest(".group-section");
+        if (section) {
+          section.style.display = tableVisible > 0 ? "" : "none";
+        }
       }
+
       if (counter) {
-        counter.textContent = String(visible);
+        counter.textContent = String(totalVisible);
       }
+      if (emptyTierEl) {
+        emptyTierEl.style.display = totalVisible === 0 ? "block" : "none";
+      }
+    }
+
+    tierButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeTier = btn.getAttribute("data-tier-filter") || "all";
+        tierButtons.forEach((b) =>
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false")
+        );
+        applyFilters();
+      });
+    });
+
+    if (quickInput) {
+      quickInput.addEventListener("input", applyFilters);
+    }
+  }
+
+  function initTableSorting() {
+    document.querySelectorAll("table.data-table").forEach((table) => {
+      const buttons = Array.from(table.querySelectorAll("thead .sort-btn[data-sort-key]"));
+      const tbody = table.tBodies[0];
+      if (!tbody || buttons.length === 0) return;
+
+      buttons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const key = btn.getAttribute("data-sort-key");
+          const numeric = btn.getAttribute("data-sort-type") === "num";
+          const current = btn.getAttribute("data-sort-dir");
+          const nextDir = current === "asc" ? "desc" : "asc";
+
+          buttons.forEach((b) => b.removeAttribute("data-sort-dir"));
+          btn.setAttribute("data-sort-dir", nextDir);
+
+          const rows = Array.from(tbody.rows);
+          const mult = nextDir === "asc" ? 1 : -1;
+
+          rows.sort((a, b) => {
+            const av = a.getAttribute(`data-sort-${key}`) || "";
+            const bv = b.getAttribute(`data-sort-${key}`) || "";
+            if (numeric) {
+              const diff = Number(av) - Number(bv);
+              if (diff !== 0) return diff * mult;
+              if (key === "seeders") {
+                const la = Number(a.getAttribute("data-sort-leechers") || "0");
+                const lb = Number(b.getAttribute("data-sort-leechers") || "0");
+                return (la - lb) * mult;
+              }
+              return 0;
+            }
+            return av.localeCompare(bv, undefined, { numeric: true, sensitivity: "base" }) * mult;
+          });
+
+          const frag = document.createDocumentFragment();
+          for (const row of rows) frag.appendChild(row);
+          tbody.appendChild(frag);
+        });
+      });
     });
   }
 
@@ -171,19 +260,18 @@
     },
   };
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => {
-      initThemeControls();
-      initCopyButtons();
-      initBudgetPresets();
-      initSearchShortcut();
-      initClientFilter();
-    });
-  } else {
+  function boot() {
     initThemeControls();
     initCopyButtons();
     initBudgetPresets();
     initSearchShortcut();
-    initClientFilter();
+    initCatalogFilters();
+    initTableSorting();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
   }
 })();

@@ -1094,6 +1094,87 @@ input::placeholder {
   color: var(--text-muted);
 }
 
+/* Health-Tier Filter Pills */
+.tier-filters {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.tier-pill {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.tier-pill:hover {
+  color: var(--text);
+}
+
+.tier-pill[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Sortable Table Headers */
+.sort-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.col-right .sort-btn {
+  justify-content: flex-end;
+}
+
+.sort-btn:hover {
+  color: var(--text);
+}
+
+.sort-btn::after {
+  content: "↕";
+  font-size: 0.7rem;
+  opacity: 0.35;
+}
+
+.sort-btn[data-sort-dir="asc"]::after {
+  content: "▲";
+  opacity: 1;
+  color: var(--text);
+}
+
+.sort-btn[data-sort-dir="desc"]::after {
+  content: "▼";
+  opacity: 1;
+  color: var(--text);
+}
+
 /* ==========================================================================
    Group Sections & Data Tables
    ========================================================================== */
