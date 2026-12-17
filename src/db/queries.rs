@@ -566,19 +566,29 @@ impl SqliteStore {
     }
 
     /// Generate a prioritized seeding list up to `max_tb` (in TiB, matching legacy behavior),
-    /// prioritizing the lowest-seeder active torrents first.
+    /// prioritizing the lowest-seeder active torrents first. Pass `None` for no size cap.
     pub fn generate_torrent_list(
         &self,
-        max_tb: f64,
+        max_tb: Option<f64>,
         list_type: &str,
         group_filter: Option<&str>,
         include_zero_seeders: bool,
         mirror_torrents: bool,
     ) -> Result<Vec<GeneratedTorrentEntry>> {
-        if !max_tb.is_finite() || max_tb <= 0.0 {
-            return Ok(Vec::new());
-        }
-        let max_bytes = (max_tb * 1024.0 * 1024.0 * 1024.0 * 1024.0) as i64;
+        let max_bytes: Option<i64> = match max_tb {
+            Some(tb) => {
+                if !tb.is_finite() || tb <= 0.0 {
+                    return Ok(Vec::new());
+                }
+                let scaled = tb * 1024.0 * 1024.0 * 1024.0 * 1024.0;
+                if scaled >= i64::MAX as f64 {
+                    Some(i64::MAX)
+                } else {
+                    Some(scaled as i64)
+                }
+            }
+            None => None,
+        };
         let min_seeders = if include_zero_seeders { 0 } else { 1 };
         let group = group_filter.map(str::trim).filter(|s| !s.is_empty());
 
@@ -588,14 +598,14 @@ impl SqliteStore {
 
             let sql = if group.is_some() {
                 r#"
-                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(seeders, 0)
+                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(torrent_size, 0), COALESCE(seeders, 0)
                 FROM torrents
                 WHERE obsolete = 0 AND embargo = 0 AND seeders >= ?1 AND group_name = ?2
                 ORDER BY seeders ASC, data_size DESC
                 "#
             } else {
                 r#"
-                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(seeders, 0)
+                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(torrent_size, 0), COALESCE(seeders, 0)
                 FROM torrents
                 WHERE obsolete = 0 AND embargo = 0 AND seeders >= ?1
                 ORDER BY seeders ASC, data_size DESC
@@ -615,9 +625,15 @@ impl SqliteStore {
                 let magnet_link: String = row.get(2)?;
                 let url: String = row.get(3)?;
                 let data_size: i64 = row.get(4)?;
-                let seeders: i64 = row.get(5)?;
+                let torrent_size: i64 = row.get(5)?;
+                let seeders: i64 = row.get(6)?;
 
-                if data_size <= 0 || total_bytes.saturating_add(data_size) > max_bytes {
+                if data_size <= 0 {
+                    continue;
+                }
+                if let Some(limit) = max_bytes
+                    && total_bytes.saturating_add(data_size) > limit
+                {
                     // Unlike legacy `break`, continue scanning smaller torrents that still fit the remaining budget.
                     continue;
                 }
@@ -639,6 +655,7 @@ impl SqliteStore {
                     btih,
                     display_name,
                     data_size,
+                    torrent_size,
                     seeders,
                     magnet_link: magnet_opt,
                     torrent_url: url_opt,
@@ -837,11 +854,19 @@ mod tests {
 
         // Budget of 1.0 TiB should skip the 2 TiB torrent and still pick both smaller ones (0.75 TiB total).
         let list = store
-            .generate_torrent_list(1.0, "magnet", None, false, false)
+            .generate_torrent_list(Some(1.0), "magnet", None, false, false)
             .unwrap();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].display_name, "small_rare.torrent");
         assert_eq!(list[1].display_name, "small_med.torrent");
+        assert_eq!(list[0].torrent_size, 4096);
+
+        // Unlimited budget (`None`) includes all 3 active torrents ordered by seeders ASC, data_size DESC.
+        let unlimited = store
+            .generate_torrent_list(None, "both", None, false, false)
+            .unwrap();
+        assert_eq!(unlimited.len(), 3);
+        assert_eq!(unlimited[0].display_name, "huge.torrent");
     }
 
     #[test]

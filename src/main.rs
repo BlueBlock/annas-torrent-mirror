@@ -9,10 +9,13 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use annas_torrent_mirror::config::{Cli, Command, ImportArgs, ScrapeArgs, ServeArgs, StatusArgs};
+use annas_torrent_mirror::config::{
+    Cli, Command, ImportArgs, PackArgs, ScrapeArgs, ServeArgs, StatusArgs,
+};
 use annas_torrent_mirror::db::SqliteStore;
 use annas_torrent_mirror::ingest::{build_http_client, ingest_json_feed, ingest_torrent_directory};
 use annas_torrent_mirror::models::format_data_size;
+use annas_torrent_mirror::pack::{PackOptions, pack_seeding_torrents};
 use annas_torrent_mirror::scraper::run_scrape_pass;
 use annas_torrent_mirror::web::{AppState, build_router};
 
@@ -26,6 +29,7 @@ async fn main() -> Result<()> {
         None => run_serve(cli.serve).await,
         Some(Command::Import(args)) => run_import(args).await,
         Some(Command::Scrape(args)) => run_scrape_once(args).await,
+        Some(Command::Pack(args)) => run_pack(args).await,
         Some(Command::Status(args)) => run_status(args),
     }
 }
@@ -264,6 +268,61 @@ async fn run_scrape_once(args: ScrapeArgs) -> Result<()> {
         summary.trackers_failed,
         summary.torrents_updated
     );
+    Ok(())
+}
+
+async fn run_pack(args: PackArgs) -> Result<()> {
+    let db_path = args.directory.join("torrents.db");
+    let mirror_dir = args.directory.join("assets").join("torrents");
+    let store = SqliteStore::open(&db_path)?;
+    let client = build_http_client()?;
+
+    let opts = PackOptions {
+        out_dir: args.out.clone(),
+        mirror_dir,
+        max_tb: args.max_tb,
+        group: args.group,
+        include_zero_seeders: args.include_zero_seeders,
+        local_only: args.local_only,
+        write_magnets: args.write_magnets.clone(),
+        concurrency: args.concurrency,
+        dry_run: args.dry_run,
+    };
+
+    let summary = pack_seeding_torrents(&client, &store, &opts).await?;
+    if args.dry_run {
+        println!(
+            "Dry run complete: {} torrents selected ({} total data).",
+            summary.selected,
+            format_data_size(summary.total_data_bytes)
+        );
+    } else {
+        println!(
+            "Pack complete -> {}: selected={}, total_data={}, local={}, downloaded={}, skipped={}, missing_or_failed={}",
+            args.out.display(),
+            summary.selected,
+            format_data_size(summary.total_data_bytes),
+            summary.copied_local,
+            summary.downloaded,
+            summary.skipped_existing,
+            summary.missing_or_failed
+        );
+        if summary.magnets_written > 0
+            && let Some(p) = &args.write_magnets
+        {
+            println!(
+                "Wrote {} magnet links to {}",
+                summary.magnets_written,
+                p.display()
+            );
+        }
+        if summary.copied_local + summary.downloaded > 0 {
+            println!(
+                "Import the .torrent files in {} into your BitTorrent client (e.g. qBittorrent watch folder) to start seeding.",
+                args.out.display()
+            );
+        }
+    }
     Ok(())
 }
 

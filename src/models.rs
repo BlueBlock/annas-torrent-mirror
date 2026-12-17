@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -160,6 +162,7 @@ pub struct GeneratedTorrentEntry {
     pub btih: String,
     pub display_name: String,
     pub data_size: i64,
+    pub torrent_size: i64,
     pub seeders: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub magnet_link: Option<String>,
@@ -182,6 +185,114 @@ pub fn normalize_btih(raw: &str) -> Option<String> {
         return None;
     }
     Some(trimmed.to_ascii_lowercase())
+}
+
+/// Produce a single-component, cross-platform safe `.torrent` filename from an untrusted
+/// `display_name` with deterministic fallback to `{btih}.torrent`.
+pub fn sanitize_torrent_filename(display_name: &str, btih: &str) -> String {
+    // Take only the final path component in case display_name contains slashes.
+    let base = display_name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+
+    let mut cleaned = String::with_capacity(base.len().min(180) + 8);
+    let mut prev_underscore = false;
+    for ch in base.chars() {
+        let is_bad = ch.is_control()
+            || matches!(
+                ch,
+                '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*' | '\0'
+            );
+        if is_bad {
+            if !prev_underscore {
+                cleaned.push('_');
+                prev_underscore = true;
+            }
+        } else {
+            cleaned.push(ch);
+            prev_underscore = false;
+        }
+    }
+
+    // Neutralize path traversal sequences and trim leading/trailing dots/spaces/underscores.
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", ".");
+    }
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.' || c == '_');
+
+    let stem = trimmed
+        .strip_suffix(".torrent")
+        .or_else(|| trimmed.strip_suffix(".TORRENT"))
+        .unwrap_or(trimmed)
+        .trim_matches(|c: char| c.is_whitespace() || c == '.');
+
+    let safe_stem: String = stem.chars().take(180).collect();
+    let fallback = normalize_btih(btih).unwrap_or_else(|| "torrent".to_string());
+
+    if safe_stem.is_empty() || is_windows_reserved_name(&safe_stem) {
+        format!("{fallback}.torrent")
+    } else {
+        format!("{safe_stem}.torrent")
+    }
+}
+
+/// Allocate a case-insensitively unique, sanitized `.torrent` filename across a batch
+/// (safe for both ZIP archives and case-insensitive Windows/macOS filesystems).
+pub fn unique_torrent_filename(
+    used_lower: &mut HashSet<String>,
+    display_name: &str,
+    btih: &str,
+) -> String {
+    let candidate = sanitize_torrent_filename(display_name, btih);
+    let key = candidate.to_ascii_lowercase();
+    if used_lower.insert(key) {
+        return candidate;
+    }
+
+    let stem = candidate.strip_suffix(".torrent").unwrap_or(&candidate);
+    let short_hash = normalize_btih(btih)
+        .map(|h| h[..8].to_string())
+        .unwrap_or_else(|| "dup".to_string());
+    let mut attempt = format!("{stem}_{short_hash}.torrent");
+    if used_lower.insert(attempt.to_ascii_lowercase()) {
+        return attempt;
+    }
+
+    let mut counter = 2usize;
+    loop {
+        attempt = format!("{stem}_{short_hash}_{counter}.torrent");
+        if used_lower.insert(attempt.to_ascii_lowercase()) {
+            return attempt;
+        }
+        counter += 1;
+    }
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// Extract unique tracker URLs (`tr=` query parameters) from a magnet URI.
@@ -359,5 +470,30 @@ mod tests {
         assert_eq!(format_data_size(1024 * 1024 * 5), "5.00 MB");
         assert_eq!(format_data_size(2 * 1024 * 1024 * 1024), "2.00 GB");
         assert_eq!(format_data_size(3 * 1024 * 1024 * 1024 * 1024), "3.00 TB");
+    }
+
+    #[test]
+    fn sanitizes_untrusted_torrent_filenames() {
+        let btih = "12c4dac26e6642fabb9b06a38a404ce302b60e5d";
+        assert_eq!(
+            sanitize_torrent_filename("f_1582000.torrent", btih),
+            "f_1582000.torrent"
+        );
+        assert_eq!(
+            sanitize_torrent_filename("../../etc/passwd", btih),
+            "passwd.torrent"
+        );
+        assert_eq!(
+            sanitize_torrent_filename("..", btih),
+            format!("{btih}.torrent")
+        );
+        assert_eq!(
+            sanitize_torrent_filename("CON", btih),
+            format!("{btih}.torrent")
+        );
+        assert_eq!(
+            sanitize_torrent_filename("bad:name*with?chars", btih),
+            "bad_name_with_chars.torrent"
+        );
     }
 }

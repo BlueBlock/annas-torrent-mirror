@@ -4,12 +4,12 @@ A self-hosted, single-binary archival torrent catalog, multi-tracker health moni
 
 Originally inspired by [teamcoltra/AnnasTorrentMirror](https://github.com/teamcoltra/AnnasTorrentMirror), this maintained fork is a clean-room Rust rewrite designed to keep working cleanly without relying on a single central upstream website:
 
-- **Multi-source ingestion:** Import archived `torrents.json` snapshots (local files or community mirror URLs), drop in new `.torrent` files directly (parsed with pure-Rust bencode + SHA-1 `btih` hashing), or migrate/import legacy `torrents.db` SQLite databases automatically on startup.
+- **Multi-source ingestion with mirror failover:** Import archived `torrents.json` snapshots (local files, community mirror URLs, or `|`-separated failover mirror lists), drop in new `.torrent` files directly (parsed with pure-Rust bencode + SHA-1 `btih` hashing), or migrate/import legacy `torrents.db` SQLite databases automatically on startup.
 - **Concurrent multi-tracker scraping:** Pure-Rust async BEP 15 UDP and BEP 48 HTTP/HTTPS tracker scraping using each torrent's magnet/embedded trackers plus configurable fallbacks.
 - **Stats-preserving catalog updates:** Re-importing feeds never wipes out your locally scraped seeder/leecher counts.
 - **Compact SQLite storage:** Bundled SQLite (no external C/GCC toolchain required), WAL mode, indexed queries, and automatic daily history rollups so long-running instances stay fast.
 - **100% offline web UI:** Embedded CSS and vendored Chart.js (`rust-embed`) — zero third-party CDNs, zero telemetry.
-- **Backward-compatible HTTP API:** Preserves `/`, `/full/{group}`, `/stats/{btih}`, `/seeder-stats`, `/json`, and `/generate-torrent-list` (JSON, XML, TXT), plus adds `/api/stats`, `/healthz`, and catalog search (`/?q=...`).
+- **Backward-compatible HTTP API & seeding packs:** Preserves `/`, `/full/{group}`, `/stats/{btih}`, `/seeder-stats`, `/json`, and `/generate-torrent-list` (JSON, XML, TXT, and one-click `.zip` bundles when `--torrents` mirroring is enabled), plus adds `GET /dyn/generate_torrents` (drop-in compatible with companion downloaders such as `cparthiv/annas-torrents`), `/api/stats`, `/healthz`, catalog search (`/?q=...`), and a `pack` CLI subcommand for BitTorrent watch folders.
 
 ## Quick Start
 
@@ -59,9 +59,18 @@ Open `http://localhost:8080`.
 # Run a single multi-tracker scrape pass and exit
 ./annas-torrent-mirror scrape --directory ./data --limit 200
 
+# Export verified .torrent files up to a TiB budget (e.g. 0.05 = ~50 GB; omit --max-tb for no limit)
+# directly into a BitTorrent client watch folder (e.g. qBittorrent)
+./annas-torrent-mirror pack --directory ./data --max-tb 0.05 --out ./torrents --write-magnets ./magnets.txt
+
+# Preview a seeding pack without writing files
+./annas-torrent-mirror pack --directory ./data --max-tb 0.5 --dry-run
+
 # Inspect database summary
 ./annas-torrent-mirror status --directory ./data
 ```
+
+> **Mirror failover for feeds:** Separate alternative mirror URLs or local fallback paths with `|` inside a `--feed` / `ATM_FEEDS` / `--json` entry (e.g. `--feed "https://mirror1.example/torrents.json|https://mirror2.example/torrents.json|./backup.json"`). Each remote mirror is probed with a short `HEAD` check (falling back to `GET` on HTTP 405/501) and the first operational mirror is ingested.
 
 ### Run with Docker
 
@@ -79,7 +88,7 @@ Mount your data directory to `/data` and configure feeds, trackers, and interval
 | `--port` / `-p` | `ATM_PORT` | `8080` | HTTP bind port |
 | `--directory` / `-d` | `ATM_DIRECTORY` | `.` | Data directory for `torrents.db` and mirrored `.torrent` files |
 | `--torrents` | `ATM_MIRROR_TORRENTS` | `false` | Download and serve `.torrent` files from `/assets/torrents/{btih}.torrent` |
-| `--feed` | `ATM_FEEDS` | *(empty)* | Repeatable / comma-separated `torrents.json` file paths or URLs |
+| `--feed` | `ATM_FEEDS` | *(empty)* | Repeatable / comma-separated `torrents.json` paths, URLs, or `\|`-separated failover mirror lists |
 | `--torrent-dir` | `ATM_TORRENT_DIRS` | *(empty)* | Repeatable / comma-separated local directories of `.torrent` files |
 | `--tracker` | `ATM_TRACKERS` | `udp://tracker.opentrackr.org:1337/announce` | Fallback tracker URLs when a torrent has no trackers |
 | `--feed-interval-hours` | `ATM_FEED_INTERVAL_HOURS` | `24` | Periodic feed refresh interval (`0` = once on startup) |
@@ -96,7 +105,8 @@ Mount your data directory to `/data` and configure feeds, trackers, and interval
 - `GET /json` — Full catalog export in `torrents.json` schema (enables mirror-to-mirror federation)
 - `GET /api/stats` — Summary catalog statistics (JSON)
 - `GET /healthz` — Service & database health check
-- `POST /generate-torrent-list` — Prioritized seeding list (`maxTB`, `listType=magnet|torrent|both`, `format=json|xml|txt`, optional `group`, `includeZeroSeeders`)
+- `POST /generate-torrent-list` — Prioritized seeding list (`maxTB` optional/blank for no limit, `listType=magnet|torrent|both`, `format=json|xml|txt|zip`, optional `group`, `includeZeroSeeders`)
+- `GET /dyn/generate_torrents` — Drop-in GET seeding list (`?max_tb=0.05&format=json|xml|txt|zip`, blank `max_tb` for no limit) returning `url`, sanitized `display_name`, and `torrent_size` for companion downloaders and `curl`
 - `GET /assets/*` — Embedded offline assets & validated mirrored `.torrent` files
 
 ## Development

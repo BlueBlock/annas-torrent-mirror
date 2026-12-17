@@ -38,6 +38,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(handlers::handle_generate_list),
         )
         .route(
+            "/dyn/generate_torrents",
+            get(handlers::handle_dyn_generate_torrents),
+        )
+        .route(
             "/assets/torrents/{filename}",
             get(handlers::handle_mirrored_torrent),
         )

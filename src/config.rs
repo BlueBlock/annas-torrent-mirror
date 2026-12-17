@@ -21,6 +21,8 @@ pub enum Command {
     Import(ImportArgs),
     /// Run a single multi-tracker scrape pass against the database and exit
     Scrape(ScrapeArgs),
+    /// Export verified .torrent files for a seeding budget into a directory (e.g. BitTorrent watch folder)
+    Pack(PackArgs),
     /// Print summary statistics for the local SQLite database
     Status(StatusArgs),
 }
@@ -47,7 +49,7 @@ pub struct ServeArgs {
     )]
     pub mirror_torrents: bool,
 
-    /// JSON catalog feeds (local file path or http/https URL). Repeatable or comma-separated.
+    /// JSON catalog feeds (local path, http/https URL, or `|`-separated failover mirrors). Repeatable or comma-separated.
     #[arg(long = "feed", env = "ATM_FEEDS", value_delimiter = ',')]
     pub feeds: Vec<String>,
 
@@ -95,7 +97,7 @@ pub struct ImportArgs {
     #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
     pub directory: PathBuf,
 
-    /// JSON catalog feeds (local file path or http/https URL)
+    /// JSON catalog feeds (local path, http/https URL, or `|`-separated failover mirrors)
     #[arg(long = "json", value_delimiter = ',')]
     pub json_feeds: Vec<String>,
 
@@ -146,6 +148,45 @@ pub struct ScrapeArgs {
     /// Limit number of torrents scraped in this run (0 = all)
     #[arg(long, default_value_t = 0)]
     pub limit: usize,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PackArgs {
+    /// Directory containing torrents.db and optional assets/torrents mirror
+    #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
+    pub directory: PathBuf,
+
+    /// Destination directory for exported .torrent files (e.g. qBittorrent watch folder)
+    #[arg(short, long = "out", default_value = "torrents")]
+    pub out: PathBuf,
+
+    /// Target content budget in TiB (fractional allowed, e.g. 0.05 for ~50 GB; omit for no limit)
+    #[arg(long = "max-tb")]
+    pub max_tb: Option<f64>,
+
+    /// Optional torrent group filter (e.g. libgen_rs_fic)
+    #[arg(long)]
+    pub group: Option<String>,
+
+    /// Include 0-seeder torrents in the seeding pack
+    #[arg(long, default_value_t = false)]
+    pub include_zero_seeders: bool,
+
+    /// Only copy locally mirrored .torrent files; never download from remote catalog URLs
+    #[arg(long, default_value_t = false)]
+    pub local_only: bool,
+
+    /// Also write all selected magnet links (one per line) to this file
+    #[arg(long)]
+    pub write_magnets: Option<PathBuf>,
+
+    /// Maximum concurrent downloads when fetching unmirrored .torrent files
+    #[arg(long, default_value_t = 4)]
+    pub concurrency: usize,
+
+    /// Print the selected torrents and total size without writing any files
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Args)]

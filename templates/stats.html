@@ -3,101 +3,218 @@
 {% block title %}{{ torrent.display_name }} — AnnasTorrentMirror{% endblock %}
 
 {% block content %}
-<div class="group-header" style="margin-top:0;">
-  <h2>{{ torrent.display_name }}</h2>
-  <a href="/full/{{ torrent.group_name }}">&larr; {{ torrent.group_name }}</a>
-</div>
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="/">Catalog</a>
+  <span class="breadcrumb-sep">/</span>
+  <a href="/full/{{ torrent.group_name }}">{{ torrent.group_name }}</a>
+  <span class="breadcrumb-sep">/</span>
+  <span class="mono">{{ torrent.btih }}</span>
+</nav>
 
-<div class="table-scroll" style="margin-bottom:24px;">
-  <table>
-    <tbody>
-      <tr><th>Infohash (BTIH)</th><td class="mono">{{ torrent.btih }}</td></tr>
-      <tr><th>Group</th><td><span class="badge">{{ torrent.top_level_group_name }}</span> {{ torrent.group_name }}</td></tr>
-      <tr><th>Date Added</th><td>{{ torrent.added_raw }}</td></tr>
-      <tr><th>Seeders / Leechers / Completed</th><td>{{ torrent.status_dot }} {{ torrent.formatted_seeders }} / {{ torrent.formatted_leechers }} / {{ torrent.completed }}</td></tr>
-      <tr><th>Data Size</th><td>{{ torrent.data_size_formatted }} ({{ torrent.num_files }} files)</td></tr>
-      <tr><th>Type / Flags</th><td>
-        <span class="badge">{{ torrent.metadata_label }}</span>
-        {% if torrent.obsolete %}<span class="badge badge-warn">obsolete</span>{% endif %}
-        {% if torrent.embargo %}<span class="badge badge-warn">embargo</span>{% endif %}
-        {% if torrent.partially_broken %}<span class="badge badge-warn">partially broken</span>{% endif %}
-      </td></tr>
-      <tr><th>Source</th><td class="mono">{{ torrent.source }}</td></tr>
-      <tr><th>Last Scraped</th><td>{{ torrent.stats_scraped_at }} <span class="muted">({{ torrent.scraped_ago }})</span></td></tr>
-      <tr><th>Download Links</th><td>
-        {% if torrent.has_safe_magnet %}<a href="{{ torrent.magnet_link }}">Magnet Link</a>{% endif %}
-        {% if mirror_torrents %}
-          {% if torrent.has_safe_magnet %} &middot; {% endif %}
-          <a href="/assets/torrents/{{ torrent.btih }}.torrent">Local .torrent</a>
-        {% else if torrent.has_safe_url %}
-          {% if torrent.has_safe_magnet %} &middot; {% endif %}
-          <a href="{{ torrent.url }}">Upstream .torrent</a>
-        {% endif %}
-      </td></tr>
-      {% if !trackers.is_empty() %}
-      <tr><th>Trackers</th><td class="mono">{% for tr in trackers %}{{ tr }}<br>{% endfor %}</td></tr>
-      {% endif %}
-    </tbody>
-  </table>
-</div>
-
-<section class="panel">
-  <h2>Daily Average Seeder History</h2>
-  <div class="chart-wrap">
-    <canvas id="seederChart"></canvas>
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ torrent.display_name }}</h1>
+    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px;">
+      <span class="tag">{{ torrent.top_level_group_name }}</span>
+      <span class="tag">{{ torrent.metadata_label }}</span>
+      {% if torrent.aa_currently_seeding %}<span class="tag tag-ok">AA seeding</span>{% endif %}
+      {% if torrent.obsolete %}<span class="tag tag-warn">obsolete</span>{% endif %}
+      {% if torrent.embargo %}<span class="tag tag-warn">embargo</span>{% endif %}
+      {% if torrent.partially_broken %}<span class="tag tag-danger">partially broken</span>{% endif %}
+    </div>
   </div>
-  <p id="historyEmpty" class="empty-note" style="display:none;">
-    No historical tracker scrape samples recorded for this torrent yet.
-  </p>
+
+  <div class="detail-actions">
+    {% if torrent.has_safe_magnet %}
+    <a class="btn" href="{{ torrent.magnet_link }}">Magnet Link</a>
+    {% endif %}
+    {% if mirror_torrents %}
+    <a class="btn btn-secondary" href="/assets/torrents/{{ torrent.btih }}.torrent">Download .torrent</a>
+    {% else if torrent.has_safe_url %}
+    <a class="btn btn-secondary" href="{{ torrent.url }}">Upstream .torrent</a>
+    {% endif %}
+    <button type="button" class="btn btn-secondary" data-copy="{{ torrent.btih }}">
+      <span data-copy-label>Copy BTIH</span>
+    </button>
+  </div>
+</div>
+
+<section class="ledger detail-ledger" aria-label="Torrent metrics">
+  <div class="ledger-grid">
+    <div class="ledger-cell">
+      <div class="ledger-label"><span class="dot dot-{{ torrent.status_level }}"></span> Seeders</div>
+      <div class="ledger-value">{{ torrent.formatted_seeders }}</div>
+      <div class="ledger-sub">Tier: {{ torrent.status_level }}</div>
+    </div>
+    <div class="ledger-cell">
+      <div class="ledger-label">Leechers</div>
+      <div class="ledger-value">{{ torrent.formatted_leechers }}</div>
+      <div class="ledger-sub">Active peers</div>
+    </div>
+    <div class="ledger-cell">
+      <div class="ledger-label">Completed</div>
+      <div class="ledger-value">{{ torrent.completed }}</div>
+      <div class="ledger-sub">Tracker snatches</div>
+    </div>
+    <div class="ledger-cell">
+      <div class="ledger-label">Payload</div>
+      <div class="ledger-value">{{ torrent.data_size_formatted }}</div>
+      <div class="ledger-sub">{{ torrent.num_files }} files</div>
+    </div>
+  </div>
 </section>
+
+<div class="workspace-grid" style="grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);">
+  <section class="surface-card">
+    <div class="surface-head">
+      <h2 class="surface-title">Daily Average Seeder History</h2>
+      <span class="surface-meta">Per-day scrape rollup</span>
+    </div>
+    <div class="surface-body">
+      <div class="chart-wrap">
+        <canvas id="seederChart"></canvas>
+      </div>
+      <div id="historyEmpty" class="empty-state" style="display:none;">
+        <div class="empty-state-title">No scrape history recorded yet</div>
+        <p>Run a tracker scrape against this catalog to begin plotting daily average seeder counts.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="surface-card">
+    <div class="surface-head">
+      <h2 class="surface-title">Metadata &amp; Trackers</h2>
+      <span class="surface-meta">BEP 3 / SQLite</span>
+    </div>
+    <table class="kv-table">
+      <tbody>
+        <tr>
+          <th>Infohash (BTIH)</th>
+          <td class="mono">{{ torrent.btih }}</td>
+        </tr>
+        <tr>
+          <th>Collection</th>
+          <td><a href="/full/{{ torrent.group_name }}">{{ torrent.group_name }}</a></td>
+        </tr>
+        <tr>
+          <th>Date Added</th>
+          <td class="mono">{{ torrent.added_raw }}</td>
+        </tr>
+        <tr>
+          <th>Last Scraped</th>
+          <td>
+            <span class="mono">{{ torrent.stats_scraped_at }}</span>
+            {% if !torrent.scraped_ago.is_empty() %}
+            <span style="color:var(--text-muted); font-size:0.78rem;">({{ torrent.scraped_ago }})</span>
+            {% endif %}
+          </td>
+        </tr>
+        <tr>
+          <th>Source</th>
+          <td class="mono">{{ torrent.source }}</td>
+        </tr>
+        {% if !trackers.is_empty() %}
+        <tr>
+          <th>Trackers ({{ trackers.len() }})</th>
+          <td>
+            <ul class="tracker-list">
+              {% for tr in trackers %}
+              <li>{{ tr }}</li>
+              {% endfor %}
+            </ul>
+          </td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </section>
+</div>
 
 <script>
 (function () {
   const seederData = {{ history_json|safe }};
-  const canvas = document.getElementById('seederChart');
-  const emptyEl = document.getElementById('historyEmpty');
+  const canvas = document.getElementById("seederChart");
+  const emptyEl = document.getElementById("historyEmpty");
   if (!Array.isArray(seederData) || seederData.length === 0) {
-    canvas.parentElement.style.display = 'none';
-    emptyEl.style.display = 'block';
+    canvas.parentElement.style.display = "none";
+    emptyEl.style.display = "flex";
     return;
   }
 
-  const maxYValue = Math.max(0, ...seederData.map(d => Number(d.seeders || 0)));
+  let chartInstance = null;
+  const maxYValue = Math.max(0, ...seederData.map((d) => Number(d.seeders || 0)));
   const suggestedMax = Math.ceil(maxYValue / 10) * 10 + 5;
 
-  new Chart(canvas.getContext('2d'), {
-    type: 'line',
-    data: {
-      labels: seederData.map(d => d.date),
-      datasets: [{
-        label: 'Average Daily Seeders',
-        data: seederData.map(d => d.seeders),
-        borderColor: 'rgb(56, 189, 248)',
-        backgroundColor: 'rgba(56, 189, 248, 0.15)',
-        fill: true,
-        tension: 0.15
-      }]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      scales: {
-        x: { title: { display: true, text: 'Date' } },
-        y: {
-          beginAtZero: true,
-          suggestedMax: suggestedMax,
-          ticks: {
-            stepSize: 1,
-            callback: v => Number.isInteger(v) ? v : null
-          },
-          title: { display: true, text: 'Average Seeders' }
-        }
+  function cssVar(name, fallback) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return v || fallback;
+  }
+
+  function renderChart() {
+    if (chartInstance) chartInstance.destroy();
+    const gridColor = cssVar("--chart-grid", "rgba(255,255,255,0.06)");
+    const textColor = cssVar("--chart-text", "#71717a");
+    const tooltipBg = cssVar("--chart-tooltip-bg", "#18181b");
+    const tooltipBorder = cssVar("--chart-tooltip-border", "#32323b");
+    const tooltipText = cssVar("--chart-tooltip-text", "#f4f4f5");
+
+    chartInstance = new Chart(canvas.getContext("2d"), {
+      type: "line",
+      data: {
+        labels: seederData.map((d) => d.date),
+        datasets: [
+          {
+            label: "Average Daily Seeders",
+            data: seederData.map((d) => d.seeders),
+            borderColor: cssVar("--series-primary-line", "#e4e4e7"),
+            backgroundColor: cssVar("--series-primary-bg", "rgba(228,228,231,0.12)"),
+            borderWidth: 2,
+            pointRadius: 2.5,
+            pointHoverRadius: 5,
+            fill: true,
+            tension: 0.2
+          }
+        ]
       },
-      plugins: {
-        legend: { display: true }
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: {
+            grid: { display: false },
+            border: { color: gridColor },
+            ticks: { color: textColor, maxTicksLimit: 8, font: { size: 11 } }
+          },
+          y: {
+            beginAtZero: true,
+            suggestedMax: suggestedMax,
+            grid: { color: gridColor },
+            border: { display: false },
+            ticks: {
+              color: textColor,
+              stepSize: 1,
+              font: { size: 11 },
+              callback: (v) => (Number.isInteger(v) ? v : null)
+            }
+          }
+        },
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            backgroundColor: tooltipBg,
+            borderColor: tooltipBorder,
+            borderWidth: 1,
+            titleColor: tooltipText,
+            bodyColor: tooltipText,
+            padding: 10
+          }
+        }
       }
-    }
-  });
+    });
+  }
+
+  renderChart();
+  window.addEventListener("atm:themechange", renderChart);
 })();
 </script>
 {% endblock %}

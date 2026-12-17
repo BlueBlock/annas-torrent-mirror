@@ -1,31 +1,80 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="console" data-mode="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}AnnasTorrentMirror{% endblock %}</title>
   <link rel="icon" type="image/x-icon" href="/assets/favicon.ico">
-  <link rel="stylesheet" href="/assets/css/style.css">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("atm_theme");
+        var m = localStorage.getItem("atm_mode");
+        var theme = t === "archive" ? "archive" : "console";
+        var mode = m === "light" ? "light" : "dark";
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.dataset.mode = mode;
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/css/style.css?v=3">
   <script src="/assets/js/chart.umd.js"></script>
+  <script src="/assets/js/ui.js?v=3" defer></script>
 </head>
 <body>
-  <div class="container">
-    <header class="site-header">
-      <h1><a href="/">AnnasTorrentMirror</a></h1>
-      <nav>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+            <rect x="2" y="2" width="5" height="5" fill="currentColor"/>
+            <rect x="9" y="2" width="5" height="5" fill="currentColor" opacity="0.45"/>
+            <rect x="2" y="9" width="5" height="5" fill="currentColor" opacity="0.45"/>
+            <rect x="9" y="9" width="5" height="5" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-name">AnnasTorrentMirror</span>
+      </a>
+
+      <nav class="topbar-nav" aria-label="Primary">
         <a href="/">Catalog</a>
-        <a href="/json">JSON Feed</a>
-        <a href="/seeder-stats">Seeder Stats API</a>
-        <a href="/api/stats">Summary API</a>
+        <a class="is-api" href="/json">/json</a>
+        <a class="is-api" href="/seeder-stats">/seeder-stats</a>
+        <a class="is-api" href="/api/stats">/api/stats</a>
       </nav>
-    </header>
 
+      <div class="topbar-controls">
+        <div class="theme-switch" role="group" aria-label="Interface theme">
+          <button type="button" class="theme-switch-btn" data-set-theme="console" aria-pressed="true">Console</button>
+          <button type="button" class="theme-switch-btn" data-set-theme="archive" aria-pressed="false">Archive</button>
+        </div>
+        <button type="button" id="modeToggle" class="mode-toggle" aria-label="Switch color mode" title="Switch color mode">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
     {% block content %}{% endblock %}
+  </main>
 
-    <footer class="site-footer">
-      <span>AnnasTorrentMirror — self-hosted archival torrent catalog &amp; tracker monitor (offline assets, zero external CDNs).</span>
-      <span><a href="/healthz">healthz</a></span>
-    </footer>
-  </div>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>AnnasTorrentMirror &middot; Self-hosted archival catalog &amp; multi-tracker monitor &middot; 100% offline assets</span>
+      <div class="footer-links">
+        <a href="/json">/json</a>
+        <a href="/api/stats">/api/stats</a>
+        <a href="/seeder-stats">/seeder-stats</a>
+        <a href="/healthz">/healthz</a>
+      </div>
+    </div>
+  </footer>
 </body>
 </html>

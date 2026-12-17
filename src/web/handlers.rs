@@ -1,18 +1,19 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use askama::Template;
 use axum::Json;
 use axum::extract::{Form, Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use crate::models::{
-    CatalogSummary, GroupData, TorrentView, extract_trackers_from_magnet, format_data_size,
-    normalize_btih,
+    CatalogSummary, GeneratedTorrentEntry, GroupData, TorrentView, extract_trackers_from_magnet,
+    format_data_size, normalize_btih, sanitize_torrent_filename, unique_torrent_filename,
 };
-use crate::web::export::{safe_json_for_script, to_txt, to_xml};
+use crate::web::export::{build_stored_zip, safe_json_for_script, to_txt, to_xml};
 use crate::web::{AppState, EmbeddedAssets};
 
 const PREVIEW_LIMIT: usize = 20;
@@ -22,6 +23,12 @@ const PREVIEW_LIMIT: usize = 20;
 struct IndexTemplate {
     summary: CatalogSummary,
     total_size_formatted: String,
+    healthy_torrents: i64,
+    low_only_torrents: i64,
+    healthy_pct: f64,
+    low_only_pct: f64,
+    zero_pct: f64,
+    last_scraped_label: String,
     groups: Vec<GroupData>,
     preview_limit: usize,
     mirror_torrents: bool,
@@ -53,8 +60,8 @@ pub struct SearchParams {
 
 #[derive(Debug, Deserialize)]
 pub struct GenerateListForm {
-    #[serde(rename = "maxTB")]
-    pub max_tb: f64,
+    #[serde(rename = "maxTB", default)]
+    pub max_tb: String,
     #[serde(rename = "listType", default = "default_list_type")]
     pub list_type: String,
     #[serde(default = "default_format")]
@@ -65,12 +72,85 @@ pub struct GenerateListForm {
     pub include_zero_seeders: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DynGenerateQuery {
+    #[serde(default, alias = "maxTB")]
+    pub max_tb: Option<String>,
+    #[serde(default = "default_dyn_list_type", alias = "listType")]
+    pub list_type: String,
+    #[serde(default = "default_format")]
+    pub format: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default, alias = "includeZeroSeeders")]
+    pub include_zero_seeders: Option<String>,
+}
+
+/// JSON payload compatible with Anna's Archive's `/dyn/generate_torrents` and companion CLI tools
+/// such as `cparthiv/annas-torrents` (expects `url`, `display_name`, and `torrent_size`).
+#[derive(Debug, Serialize)]
+struct DynGeneratedTorrentEntry {
+    btih: String,
+    display_name: String,
+    url: String,
+    torrent_size: i64,
+    data_size: i64,
+    seeders: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    magnet_link: Option<String>,
+}
+
 fn default_list_type() -> String {
     "magnet".to_string()
 }
 
+fn default_dyn_list_type() -> String {
+    "torrent".to_string()
+}
+
 fn default_format() -> String {
     "json".to_string()
+}
+
+fn parse_optional_max_tb(raw: Option<&str>) -> Result<Option<f64>, &'static str> {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let parsed: f64 = trimmed
+        .parse()
+        .map_err(|_| "maxTB must be a positive number or blank for no limit")?;
+    if !parsed.is_finite() || parsed <= 0.0 || parsed > 10_000.0 {
+        return Err("maxTB must be a positive number up to 10000 (or blank for no limit)");
+    }
+    Ok(Some(parsed))
+}
+
+fn parse_bool_flag(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "on" | "yes"
+        )
+    })
+}
+
+fn base_url_from_headers(headers: &HeaderMap) -> Option<String> {
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && !h.contains('/') && !h.contains('\\'))?;
+
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|p| *p == "https" || *p == "http")
+        .unwrap_or("http");
+
+    Some(format!("{proto}://{host}"))
 }
 
 pub async fn handle_index(
@@ -90,9 +170,37 @@ pub async fn handle_index(
     match loaded {
         Ok(Ok((summary, groups))) => {
             let total_size_formatted = format_data_size(summary.total_data_bytes);
+            let active = summary.active_torrents.max(0);
+            let zero = summary.zero_seeder_torrents.clamp(0, active);
+            let low_total = summary.low_seeder_torrents.clamp(zero, active);
+            let low_only_torrents = (low_total - zero).max(0);
+            let healthy_torrents = (active - low_total).max(0);
+            let (healthy_pct, low_only_pct, zero_pct) = if active > 0 {
+                let denom = active as f64;
+                (
+                    (healthy_torrents as f64 / denom) * 100.0,
+                    (low_only_torrents as f64 / denom) * 100.0,
+                    (zero as f64 / denom) * 100.0,
+                )
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            let last_scraped_label = summary
+                .last_scraped_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.chars().take(19).collect::<String>().replace('T', " "))
+                .unwrap_or_else(|| "Not scraped yet".to_string());
             let tmpl = IndexTemplate {
                 summary,
                 total_size_formatted,
+                healthy_torrents,
+                low_only_torrents,
+                healthy_pct,
+                low_only_pct,
+                zero_pct,
+                last_scraped_label,
                 groups,
                 preview_limit: PREVIEW_LIMIT,
                 mirror_torrents: state.mirror_torrents,
@@ -203,27 +311,120 @@ pub async fn handle_generate_list(
     State(state): State<Arc<AppState>>,
     Form(form): Form<GenerateListForm>,
 ) -> Response {
-    if !form.max_tb.is_finite() || form.max_tb <= 0.0 || form.max_tb > 10_000.0 {
-        return (StatusCode::BAD_REQUEST, "maxTB must be a positive number").into_response();
-    }
+    let max_tb = match parse_optional_max_tb(Some(&form.max_tb)) {
+        Ok(v) => v,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
 
-    let store = state.store.clone();
+    let format = form.format.to_ascii_lowercase();
     let list_type = form.list_type.clone();
-    let format = form.format.clone();
     let group_filter = if form.group.trim().is_empty() {
         None
     } else {
         Some(form.group.clone())
     };
-    let include_zero = form
-        .include_zero_seeders
-        .as_deref()
-        .is_some_and(|v| v == "true" || v == "1" || v == "on");
+    let include_zero = parse_bool_flag(form.include_zero_seeders.as_deref());
+
+    let entries = match load_generated_entries(
+        &state,
+        max_tb,
+        &list_type,
+        group_filter,
+        include_zero,
+    )
+    .await
+    {
+        Ok(entries) => entries,
+        Err(resp) => return resp,
+    };
+
+    render_generated_response(&state, &format, entries, None).await
+}
+
+/// Drop-in GET endpoint compatible with Anna's Archive's `/dyn/generate_torrents`
+/// (e.g. `GET /dyn/generate_torrents?max_tb=0.05&format=json`, or blank `max_tb` for no limit).
+pub async fn handle_dyn_generate_torrents(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<DynGenerateQuery>,
+) -> Response {
+    let max_tb = match parse_optional_max_tb(query.max_tb.as_deref()) {
+        Ok(v) => v,
+        Err(msg) => return (StatusCode::BAD_REQUEST, msg).into_response(),
+    };
+
+    let format = query.format.to_ascii_lowercase();
+    let list_type = if query.list_type.trim().is_empty() {
+        default_dyn_list_type()
+    } else {
+        query.list_type.clone()
+    };
+    let group_filter = if query.group.trim().is_empty() {
+        None
+    } else {
+        Some(query.group.clone())
+    };
+    let include_zero = parse_bool_flag(query.include_zero_seeders.as_deref());
+
+    let entries = match load_generated_entries(
+        &state,
+        max_tb,
+        &list_type,
+        group_filter,
+        include_zero,
+    )
+    .await
+    {
+        Ok(entries) => entries,
+        Err(resp) => return resp,
+    };
+
+    let base_url = base_url_from_headers(&headers);
+    if format == "json" {
+        let dyn_entries: Vec<DynGeneratedTorrentEntry> = entries
+            .into_iter()
+            .map(|e| {
+                let raw_url = e.torrent_url.unwrap_or_default();
+                let resolved_url = if raw_url.starts_with('/') {
+                    match &base_url {
+                        Some(base) => format!("{base}{raw_url}"),
+                        None => raw_url,
+                    }
+                } else {
+                    raw_url
+                };
+                let safe_name = sanitize_torrent_filename(&e.display_name, &e.btih);
+                DynGeneratedTorrentEntry {
+                    btih: e.btih,
+                    display_name: safe_name,
+                    url: resolved_url,
+                    torrent_size: e.torrent_size,
+                    data_size: e.data_size,
+                    seeders: e.seeders,
+                    magnet_link: e.magnet_link,
+                }
+            })
+            .collect();
+        return Json(dyn_entries).into_response();
+    }
+
+    render_generated_response(&state, &format, entries, base_url.as_deref()).await
+}
+
+async fn load_generated_entries(
+    state: &Arc<AppState>,
+    max_tb: Option<f64>,
+    list_type: &str,
+    group_filter: Option<String>,
+    include_zero: bool,
+) -> Result<Vec<GeneratedTorrentEntry>, Response> {
+    let store = state.store.clone();
+    let list_type = list_type.to_string();
     let mirror_torrents = state.mirror_torrents;
 
     let generated = tokio::task::spawn_blocking(move || {
         store.generate_torrent_list(
-            form.max_tb,
+            max_tb,
             &list_type,
             group_filter.as_deref(),
             include_zero,
@@ -232,13 +433,30 @@ pub async fn handle_generate_list(
     })
     .await;
 
-    let entries = match generated {
-        Ok(Ok(entries)) => entries,
-        Ok(Err(e)) => return internal_error("generating torrent list", e),
-        Err(e) => return internal_error("joining generator task", e.into()),
-    };
+    match generated {
+        Ok(Ok(entries)) => Ok(entries),
+        Ok(Err(e)) => Err(internal_error("generating torrent list", e)),
+        Err(e) => Err(internal_error("joining generator task", e.into())),
+    }
+}
 
-    match format.to_ascii_lowercase().as_str() {
+async fn render_generated_response(
+    state: &Arc<AppState>,
+    format: &str,
+    mut entries: Vec<GeneratedTorrentEntry>,
+    base_url: Option<&str>,
+) -> Response {
+    if let Some(base) = base_url {
+        for e in &mut entries {
+            if let Some(u) = &mut e.torrent_url
+                && u.starts_with('/')
+            {
+                *u = format!("{base}{u}");
+            }
+        }
+    }
+
+    match format {
         "xml" => (
             [(
                 header::CONTENT_TYPE,
@@ -255,8 +473,71 @@ pub async fn handle_generate_list(
             to_txt(&entries),
         )
             .into_response(),
+        "zip" => build_zip_bundle_response(state, &entries).await,
         _ => Json(entries).into_response(),
     }
+}
+
+async fn build_zip_bundle_response(
+    state: &Arc<AppState>,
+    entries: &[GeneratedTorrentEntry],
+) -> Response {
+    if !state.mirror_torrents {
+        return (
+            StatusCode::BAD_REQUEST,
+            "ZIP bundle export requires local .torrent mirroring (--torrents / ATM_MIRROR_TORRENTS=true)",
+        )
+            .into_response();
+    }
+
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut used_names = HashSet::new();
+
+    for entry in entries {
+        let Some(btih) = normalize_btih(&entry.btih) else {
+            continue;
+        };
+        let path = state.torrents_dir.join(format!("{btih}.torrent"));
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            continue;
+        };
+        let filename = unique_torrent_filename(&mut used_names, &entry.display_name, &btih);
+        files.push((filename, bytes));
+    }
+
+    if files.is_empty() {
+        return (
+            StatusCode::NOT_FOUND,
+            "No locally mirrored .torrent files were found for the selected seeding list",
+        )
+            .into_response();
+    }
+
+    let zip_bytes = match build_stored_zip(
+        files
+            .iter()
+            .map(|(name, data)| (name.as_str(), data.as_slice())),
+    ) {
+        Ok(b) => b,
+        Err(e) => return internal_error("building torrent ZIP bundle", e),
+    };
+
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/zip"),
+            ),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static(
+                    "attachment; filename=\"annas-torrents-seeding-pack.zip\"",
+                ),
+            ),
+        ],
+        zip_bytes,
+    )
+        .into_response()
 }
 
 pub async fn handle_mirrored_torrent(

@@ -28,7 +28,10 @@ pub fn build_http_client() -> Result<reqwest::Client> {
         .context("building reqwest HTTP client")
 }
 
-/// Ingest a `torrents.json` feed from either a local file path or an HTTP(S) URL.
+/// Ingest a `torrents.json` feed from either a local file path, an HTTP(S) URL, or a
+/// pipe-separated failover list of mirror candidates (e.g. `https://m1/torrents.json|https://m2/torrents.json|/backup.json`).
+/// When multiple mirrors are provided, each remote candidate is probed with a short `HEAD` check
+/// (falling back to `GET` on HTTP 405/501) and the first operational, parseable feed is used.
 pub async fn ingest_json_feed(
     client: &reqwest::Client,
     store: &SqliteStore,
@@ -36,30 +39,50 @@ pub async fn ingest_json_feed(
     source_override: Option<&str>,
     mirror_dir: Option<&Path>,
 ) -> Result<IngestSummary> {
-    let default_source = source_override.unwrap_or(feed_spec);
-    let bytes = if is_safe_http_url(feed_spec) {
-        info!(feed = feed_spec, "fetching remote JSON catalog feed");
-        let resp = client
-            .get(feed_spec)
-            .send()
-            .await
-            .with_context(|| format!("GET {feed_spec}"))?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("feed {feed_spec} returned HTTP {status}");
+    let candidates: Vec<&str> = feed_spec
+        .split('|')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if candidates.is_empty() {
+        bail!("empty feed specification");
+    }
+
+    let is_failover = candidates.len() > 1;
+    let mut errors = Vec::new();
+    let mut parsed: Option<(String, Vec<Torrent>)> = None;
+
+    for candidate in &candidates {
+        match fetch_feed_bytes(client, candidate, is_failover).await {
+            Ok(bytes) => {
+                let source = source_override.unwrap_or(candidate);
+                match json_feed::parse_json_feed(&bytes, source) {
+                    Ok(torrents) => {
+                        if is_failover {
+                            info!(mirror = %candidate, count = torrents.len(), "selected operational feed mirror");
+                        }
+                        parsed = Some(((*candidate).to_string(), torrents));
+                        break;
+                    }
+                    Err(e) => {
+                        warn!(feed = %candidate, error = %e, "feed candidate returned unparseable JSON");
+                        errors.push(format!("{candidate}: {e:#}"));
+                    }
+                }
+            }
+            Err(e) => {
+                if is_failover {
+                    warn!(feed = %candidate, error = %e, "feed mirror unavailable, trying next fallback");
+                }
+                errors.push(format!("{candidate}: {e:#}"));
+            }
         }
-        resp.bytes()
-            .await
-            .with_context(|| format!("reading response body from {feed_spec}"))?
-            .to_vec()
-    } else {
-        info!(feed = feed_spec, "reading local JSON catalog feed");
-        tokio::fs::read(feed_spec)
-            .await
-            .with_context(|| format!("reading local feed file {feed_spec}"))?
+    }
+
+    let Some((_selected, torrents)) = parsed else {
+        bail!("all feed candidates failed: {}", errors.join(" | "));
     };
 
-    let torrents = json_feed::parse_json_feed(&bytes, default_source)?;
     let report = {
         let store = store.clone();
         let batch = torrents.clone();
@@ -80,6 +103,53 @@ pub async fn ingest_json_feed(
     }
 
     Ok(summary)
+}
+
+async fn fetch_feed_bytes(
+    client: &reqwest::Client,
+    candidate: &str,
+    probe_head_first: bool,
+) -> Result<Vec<u8>> {
+    if !is_safe_http_url(candidate) {
+        info!(feed = candidate, "reading local JSON catalog feed");
+        return tokio::fs::read(candidate)
+            .await
+            .with_context(|| format!("reading local feed file {candidate}"));
+    }
+
+    if probe_head_first {
+        let head = client
+            .head(candidate)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .with_context(|| format!("HEAD probe {candidate}"))?;
+        let status = head.status();
+        // Proceed to GET on 2xx/3xx or when a server does not implement HEAD (405/501).
+        if !status.is_success()
+            && !status.is_redirection()
+            && status != reqwest::StatusCode::METHOD_NOT_ALLOWED
+            && status != reqwest::StatusCode::NOT_IMPLEMENTED
+        {
+            bail!("HEAD probe {candidate} returned HTTP {status}");
+        }
+    }
+
+    info!(feed = candidate, "fetching remote JSON catalog feed");
+    let resp = client
+        .get(candidate)
+        .send()
+        .await
+        .with_context(|| format!("GET {candidate}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        bail!("feed {candidate} returned HTTP {status}");
+    }
+    Ok(resp
+        .bytes()
+        .await
+        .with_context(|| format!("reading response body from {candidate}"))?
+        .to_vec())
 }
 
 /// Recursively scan a local directory for `*.torrent` files, parse them with pure-Rust bencode,
@@ -191,8 +261,8 @@ async fn mirror_missing_torrents(
         if dest.exists() {
             continue;
         }
-        match download_verified_torrent(client, &t.url, &dest).await {
-            Ok(()) => summary.files_mirrored += 1,
+        match download_verified_torrent(client, &t.url, &btih, &dest).await {
+            Ok(_) => summary.files_mirrored += 1,
             Err(e) => {
                 warn!(btih = %btih, url = %t.url, error = %e, "failed mirroring torrent file");
                 summary.mirror_failures += 1;
@@ -201,20 +271,50 @@ async fn mirror_missing_torrents(
     }
 }
 
-async fn download_verified_torrent(client: &reqwest::Client, url: &str, dest: &Path) -> Result<()> {
+/// Download a `.torrent` file from `url`, verify its bencode structure and SHA-1 `btih` infohash,
+/// and write it atomically to `dest`. Returns the file size in bytes.
+pub async fn download_verified_torrent(
+    client: &reqwest::Client,
+    url: &str,
+    expected_btih: &str,
+    dest: &Path,
+) -> Result<usize> {
+    let expected = normalize_btih(expected_btih)
+        .ok_or_else(|| anyhow::anyhow!("invalid expected BTIH: {expected_btih}"))?;
     let resp = client.get(url).send().await?;
     let status = resp.status();
     if !status.is_success() {
         bail!("HTTP {status}");
     }
     let bytes = resp.bytes().await?;
-    // Sanity check: a valid bencoded torrent file always begins with 'd' (dictionary).
-    if bytes.first() != Some(&b'd') {
-        bail!("downloaded payload is not a valid bencoded torrent file");
-    }
+    verify_torrent_bytes(&bytes, &expected)?;
 
-    let tmp = dest.with_extension("torrent.part");
-    tokio::fs::write(&tmp, &bytes).await?;
-    tokio::fs::rename(&tmp, dest).await?;
+    atomic_write_file(dest, &bytes).await?;
+    Ok(bytes.len())
+}
+
+/// Verify that `bytes` is a valid bencoded `.torrent` whose BEP 3 SHA-1 infohash equals `expected_btih`.
+pub fn verify_torrent_bytes(bytes: &[u8], expected_btih: &str) -> Result<()> {
+    let actual = bencode::compute_infohash(bytes)
+        .map_err(|e| anyhow::anyhow!("downloaded payload is not a valid .torrent file: {e}"))?;
+    if actual != expected_btih {
+        bail!("infohash mismatch: expected {expected_btih}, got {actual}");
+    }
+    Ok(())
+}
+
+/// Write `bytes` atomically to `dest` via a sibling `.part` file.
+pub async fn atomic_write_file(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let mut part_name = dest
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "file".into());
+    part_name.push(".part");
+    let tmp = dest.with_file_name(part_name);
+    tokio::fs::write(&tmp, bytes).await?;
+    if let Err(e) = tokio::fs::rename(&tmp, dest).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e.into());
+    }
     Ok(())
 }

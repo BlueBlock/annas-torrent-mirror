@@ -3,48 +3,91 @@
 {% block title %}{{ group_name }} — AnnasTorrentMirror{% endblock %}
 
 {% block content %}
-<div class="group-header" style="margin-top:0;">
-  <h2>{{ group_name }} — Full List ({{ torrents.len() }} torrents)</h2>
-  <a href="/">&larr; Back to catalog</a>
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="/">Catalog</a>
+  <span class="breadcrumb-sep">/</span>
+  <span>{{ group_name }}</span>
+</nav>
+
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ group_name }}</h1>
+    <p class="page-subtitle">
+      Showing <span id="groupVisibleCount" class="mono">{{ torrents.len() }}</span> of {{ torrents.len() }} torrents in this collection.
+    </p>
+  </div>
+  <a class="btn btn-secondary" href="/">&larr; Back to catalog</a>
 </div>
 
-<div class="table-scroll">
-  <table>
+<div class="catalog-toolbar">
+  <div class="search-form">
+    <div class="search-input-wrap">
+      <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="8"/>
+        <path d="m21 21-4.3-4.3"/>
+      </svg>
+      <input
+        type="search"
+        id="groupQuickFilter"
+        data-shortcut-slash="1"
+        placeholder="Instant filter within {{ group_name }} by name or BTIH..."
+        aria-label="Filter group torrents">
+      <span class="kbd-hint" aria-hidden="true">/</span>
+    </div>
+  </div>
+</div>
+
+<div class="table-shell">
+  <table class="data-table">
     <thead>
       <tr>
-        <th>Torrent Name</th>
-        <th>Date Added</th>
-        <th>Data Size</th>
-        <th>Files</th>
-        <th>Type</th>
-        <th>Status</th>
-        <th>Links</th>
+        <th>Torrent</th>
+        <th>Added</th>
+        <th class="col-right">Size</th>
+        <th class="col-right">Files</th>
+        <th>Kind</th>
+        <th>Swarm</th>
+        <th class="col-right">Actions</th>
       </tr>
     </thead>
-    <tbody>
+    <tbody id="groupTableBody">
       {% for t in torrents %}
-      <tr>
-        <td class="{% if t.obsolete %}obsolete{% endif %}">
-          <a href="/stats/{{ t.btih }}">{{ t.display_name }}</a>
+      <tr data-filter-text="{{ t.display_name }} {{ t.btih }} {{ t.metadata_label }}">
+        <td class="{% if t.obsolete %}is-obsolete{% endif %}">
+          <a class="torrent-link" href="/stats/{{ t.btih }}">{{ t.display_name }}</a>
         </td>
-        <td>{{ t.added_date }}</td>
-        <td>{{ t.data_size_formatted }}</td>
-        <td>{{ t.num_files }}</td>
-        <td><span class="badge">{{ t.metadata_label }}</span></td>
-        <td class="status-pill">
-          {{ t.status_dot }} {{ t.formatted_seeders }} seed / {{ t.formatted_leechers }} leech
-          {% if t.aa_currently_seeding %}<span title="Marked as seeded by Anna's Archive">(📓)</span>{% endif %}
-          <span class="muted">{{ t.scraped_ago }}</span>
-        </td>
+        <td class="mono" style="color:var(--text-secondary); white-space:nowrap;">{{ t.added_date }}</td>
+        <td class="col-right mono" style="white-space:nowrap;">{{ t.data_size_formatted }}</td>
+        <td class="col-right mono" style="color:var(--text-secondary);">{{ t.num_files }}</td>
+        <td><span class="tag">{{ t.metadata_label }}</span></td>
         <td>
-          {% if t.has_safe_magnet %}<a href="{{ t.magnet_link }}">Magnet</a>{% endif %}
-          {% if mirror_torrents %}
-            {% if t.has_safe_magnet %} &middot; {% endif %}
-            <a href="/assets/torrents/{{ t.btih }}.torrent">Torrent</a>
-          {% else if t.has_safe_url %}
-            {% if t.has_safe_magnet %} &middot; {% endif %}
-            <a href="{{ t.url }}">Torrent</a>
-          {% endif %}
+          <div class="status-cell">
+            <span class="dot dot-{{ t.status_level }}" title="Swarm tier: {{ t.status_level }}"></span>
+            <span>
+              <span class="status-seed">{{ t.formatted_seeders }}</span><span class="status-leech"> / {{ t.formatted_leechers }}</span>
+            </span>
+            {% if t.aa_currently_seeding %}
+            <span class="aa-mark" title="Marked as seeded by Anna's Archive">AA</span>
+            {% endif %}
+            {% if !t.scraped_ago.is_empty() %}
+            <span class="status-age">{{ t.scraped_ago }}</span>
+            {% endif %}
+          </div>
+        </td>
+        <td class="col-right">
+          <div class="action-links">
+            {% if t.has_safe_magnet %}
+            <a class="action-btn" href="{{ t.magnet_link }}">Magnet</a>
+            {% endif %}
+            {% if mirror_torrents %}
+            <a class="action-btn" href="/assets/torrents/{{ t.btih }}.torrent">.torrent</a>
+            {% else if t.has_safe_url %}
+            <a class="action-btn" href="{{ t.url }}">.torrent</a>
+            {% endif %}
+            <button type="button" class="action-btn" data-copy="{{ t.btih }}" title="Copy BTIH {{ t.btih }}">
+              <span data-copy-label>BTIH</span>
+            </button>
+          </div>
         </td>
       </tr>
       {% endfor %}

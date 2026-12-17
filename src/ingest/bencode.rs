@@ -199,6 +199,25 @@ pub fn decode(data: &[u8]) -> Result<BValue<'_>, BencodeError> {
     parser.parse_value(0, false)
 }
 
+/// Compute the lowercase 40-char SHA-1 BEP 3 infohash (`btih`) of raw `.torrent` bytes.
+pub fn compute_infohash(bytes: &[u8]) -> Result<String, BencodeError> {
+    let mut parser = Parser::new(bytes);
+    let root = parser.parse_value(0, true)?;
+    let root_dict = root.as_dict().ok_or(BencodeError::InvalidSyntax(0))?;
+    let (info_start, info_end) = parser.info_span.ok_or(BencodeError::MissingField("info"))?;
+    if root_dict
+        .get(b"info".as_slice())
+        .and_then(BValue::as_dict)
+        .is_none()
+    {
+        return Err(BencodeError::MissingField("info"));
+    }
+
+    let mut hasher = Sha1::new();
+    hasher.update(&bytes[info_start..info_end]);
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Parse a `.torrent` file and convert it directly into a canonical `Torrent` catalog entry.
 pub fn parse_torrent_file(
     bytes: &[u8],
