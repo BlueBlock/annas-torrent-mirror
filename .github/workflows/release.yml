@@ -5,77 +5,98 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   verify:
     name: Verify
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
           components: clippy, rustfmt
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --all-targets
+      - run: cargo test --all-targets --locked
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories bans licenses sources
 
   binaries:
     name: Build binary (${{ matrix.target }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             target: linux-x86_64
-            ext: ""
-            archive: tar.gz
           - os: ubuntu-24.04-arm
             target: linux-arm64
-            ext: ""
-            archive: tar.gz
           - os: windows-latest
             target: windows-x86_64
-            ext: ".exe"
-            archive: zip
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - name: Build release binary
         run: cargo build --release --locked
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           mkdir -p dist/pkg
-          cp target/release/annas-torrent-mirror dist/pkg/
-          cp README.md LICENSE dist/pkg/
-          tar -czf "dist/annas-torrent-mirror-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" -C dist/pkg .
+          cp target/release/annas-torrent-mirror README.md LICENSE dist/pkg/
+          tar -czf "dist/annas-torrent-mirror-${REF_NAME}-${TARGET_NAME}.tar.gz" -C dist/pkg .
       - name: Package archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TARGET_NAME: ${{ matrix.target }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
-          Copy-Item target\release\annas-torrent-mirror.exe dist\pkg\
-          Copy-Item README.md, LICENSE dist\pkg\
-          Compress-Archive -Path dist\pkg\* -DestinationPath "dist\annas-torrent-mirror-$($env:GITHUB_REF_NAME)-${{ matrix.target }}.zip" -Force
-      - uses: actions/upload-artifact@v4
+          Copy-Item target\release\annas-torrent-mirror.exe, README.md, LICENSE dist\pkg\
+          Compress-Archive -Path dist\pkg\* -DestinationPath "dist\annas-torrent-mirror-$($env:REF_NAME)-$($env:TARGET_NAME).zip" -Force
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target }}
           path: dist/annas-torrent-mirror-*
+          retention-days: 1
 
   docker-build:
     name: Build container (${{ matrix.platform }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -87,17 +108,20 @@ jobs:
             platform: linux/arm64
             arch: arm64
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: img
-        run: echo "name=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        shell: bash
+        run: printf 'name=%s/%s\n' "${REGISTRY}" "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -105,75 +129,119 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
       - name: Export image digest
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
+          set -euo pipefail
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
-      - uses: actions/upload-artifact@v4
+          touch "/tmp/digests/${IMAGE_DIGEST#sha256:}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-${{ matrix.arch }}
           path: /tmp/digests/*
+          retention-days: 1
 
   docker-manifest:
     name: Publish multi-arch GHCR manifest
     needs: docker-build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests
           pattern: digests-*
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: img
+        shell: bash
+        run: printf 'name=%s/%s\n' "${REGISTRY}" "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.img.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
-      - name: Create and push multi-arch manifest
+      - id: manifest
+        name: Create and push multi-arch manifest
         working-directory: /tmp/digests
         shell: bash
+        env:
+          IMAGE_LOWER: ${{ steps.img.outputs.name }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          IMAGE_LOWER="${REGISTRY}/${GITHUB_REPOSITORY,,}"
-          mapfile -t tag_list <<< "${{ steps.meta.outputs.tags }}"
+          set -euo pipefail
+          mapfile -t tag_list <<< "${META_TAGS}"
           args=()
+          first_tag=""
           for t in "${tag_list[@]}"; do
-            [ -n "$t" ] && args+=(-t "$t")
+            if [ -n "$t" ]; then
+              [ -z "$first_tag" ] && first_tag="$t"
+              args+=(-t "$t")
+            fi
           done
           for f in *; do
             args+=("${IMAGE_LOWER}@sha256:${f}")
           done
           docker buildx imagetools create "${args[@]}"
+          digest=$(docker buildx imagetools inspect "$first_tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Generate SLSA build provenance attestation for container
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.img.outputs.name }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
 
   publish-release:
     name: Attach assets to GitHub Release
     needs: [binaries, docker-manifest]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           pattern: release-*
           merge-multiple: true
       - name: Generate SHA256SUMS.txt
         working-directory: dist
-        run: sha256sum annas-torrent-mirror-* > SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum annas-torrent-mirror-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Generate SLSA build provenance attestation for binaries
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/annas-torrent-mirror-*"
       - name: Create or update GitHub Release
+        shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GITHUB_REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --repo "${GITHUB_REPO}" --clobber
           else
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+            gh release create "${TAG}" dist/* --repo "${GITHUB_REPO}" --title "${TAG}" --generate-notes
           fi
