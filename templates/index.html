@@ -1,0 +1,237 @@
+{% extends "base.html" %}
+
+{% block title %}AnnasTorrentMirror — Archival Torrent Catalog{% endblock %}
+
+{% block content %}
+<p class="lead">
+  Self-hosted mirror and tracker-health dashboard for bulk archival torrents (Anna's Archive snapshots, Library Genesis, Sci-Hub, and community continuation feeds).
+  Export the full catalog via <a href="/json">/json</a> or build a targeted seeding list below.
+</p>
+
+<section class="stats-grid">
+  <div class="stat-card">
+    <div class="label">Total Torrents</div>
+    <div class="value">{{ summary.total_torrents }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Active Catalog Size</div>
+    <div class="value">{{ total_size_formatted }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Low Seeders (&lt;4)</div>
+    <div class="value">{{ summary.low_seeder_torrents }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Zero Seeders</div>
+    <div class="value">{{ summary.zero_seeder_torrents }}</div>
+  </div>
+  <div class="stat-card">
+    <div class="label">Groups</div>
+    <div class="value">{{ summary.group_count }}</div>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>Daily Seeder Health (TB by Seeder Count)</h2>
+  <div class="chart-wrap">
+    <canvas id="seederStatsChart"></canvas>
+  </div>
+  <p id="seederStatsEmpty" class="empty-note" style="display:none;">
+    No daily seeder statistics recorded yet. Import a catalog or run a tracker scrape to populate this chart.
+  </p>
+</section>
+
+<section class="panel">
+  <h2>Generate Custom Seeding List</h2>
+  <form action="/generate-torrent-list" method="POST" target="_blank">
+    <div class="form-grid">
+      <div>
+        <label for="maxTB">Max Budget (TiB)</label>
+        <input type="number" id="maxTB" name="maxTB" step="0.1" min="0.01" value="1.0" required>
+      </div>
+      <div>
+        <label for="listType">Link Type</label>
+        <select id="listType" name="listType" required>
+          <option value="magnet">Magnet links</option>
+          <option value="torrent">Torrent files</option>
+          <option value="both">Both</option>
+        </select>
+      </div>
+      <div>
+        <label for="format">Output Format</label>
+        <select id="format" name="format" required>
+          <option value="json">JSON</option>
+          <option value="xml">XML</option>
+          <option value="txt">TXT</option>
+        </select>
+      </div>
+      <div>
+        <label for="group">Group Filter (optional)</label>
+        <input type="text" id="group" name="group" placeholder="e.g. libgen_rs_fic">
+      </div>
+      <div>
+        <label class="checkbox-label">
+          <input type="checkbox" name="includeZeroSeeders" value="true">
+          Include 0-seeder torrents
+        </label>
+      </div>
+      <div>
+        <button class="btn" type="submit">Generate List</button>
+      </div>
+    </div>
+  </form>
+</section>
+
+<form class="search-bar" action="/" method="GET">
+  <input type="search" name="q" value="{{ search_query }}" placeholder="Search by display name, group, or BTIH infohash...">
+  <button class="btn" type="submit">Filter</button>
+  {% if !search_query.is_empty() %}
+  <a class="btn btn-secondary" href="/">Clear</a>
+  {% endif %}
+</form>
+
+{% if groups.is_empty() %}
+<section class="panel">
+  <p class="empty-note">
+    {% if !search_query.is_empty() %}
+      No torrents matched "{{ search_query }}".
+    {% else %}
+      Catalog is empty. Import a <code>torrents.json</code> snapshot or local <code>.torrent</code> directory with
+      <code>annas-torrent-mirror import --json &lt;path&gt;</code>.
+    {% endif %}
+  </p>
+</section>
+{% else %}
+  {% for group in groups %}
+  <div class="group-header">
+    <h2>
+      <span class="badge">{{ group.top_level_group_name }}</span>
+      {{ group.group_name }}
+    </h2>
+    <div class="group-meta">
+      {{ group.total_count }} torrents &middot; {{ group.total_size_formatted }}
+      {% if group.low_seeder_count > 0 %}
+      &middot; <span class="badge badge-warn">{{ group.low_seeder_count }} low-seeder</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr>
+          <th>Torrent Name</th>
+          <th>Date Added</th>
+          <th>Data Size</th>
+          <th>Files</th>
+          <th>Type</th>
+          <th>Status</th>
+          <th>Links</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in group.torrents %}
+        <tr>
+          <td class="{% if t.obsolete %}obsolete{% endif %}">
+            <a href="/stats/{{ t.btih }}">{{ t.display_name }}</a>
+          </td>
+          <td>{{ t.added_date }}</td>
+          <td>{{ t.data_size_formatted }}</td>
+          <td>{{ t.num_files }}</td>
+          <td><span class="badge">{{ t.metadata_label }}</span></td>
+          <td class="status-pill">
+            {{ t.status_dot }} {{ t.formatted_seeders }} seed / {{ t.formatted_leechers }} leech
+            {% if t.aa_currently_seeding %}<span title="Marked as seeded by Anna's Archive">(📓)</span>{% endif %}
+            <span class="muted">{{ t.scraped_ago }}</span>
+          </td>
+          <td>
+            {% if t.has_safe_magnet %}<a href="{{ t.magnet_link }}">Magnet</a>{% endif %}
+            {% if mirror_torrents %}
+              {% if t.has_safe_magnet %} &middot; {% endif %}
+              <a href="/assets/torrents/{{ t.btih }}.torrent">Torrent</a>
+            {% else if t.has_safe_url %}
+              {% if t.has_safe_magnet %} &middot; {% endif %}
+              <a href="{{ t.url }}">Torrent</a>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if group.total_count > preview_limit %}
+  <a class="view-all" href="/full/{{ group.group_name }}">View all {{ group.total_count }} torrents in {{ group.group_name }} &rarr;</a>
+  {% endif %}
+  {% endfor %}
+{% endif %}
+
+<script>
+(async function () {
+  try {
+    const resp = await fetch('/seeder-stats');
+    const data = await resp.json();
+    const canvas = document.getElementById('seederStatsChart');
+    const emptyEl = document.getElementById('seederStatsEmpty');
+    if (!Array.isArray(data) || data.length === 0) {
+      canvas.parentElement.style.display = 'none';
+      emptyEl.style.display = 'block';
+      return;
+    }
+
+    new Chart(canvas.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: data.map(d => d.date),
+        datasets: [
+          {
+            label: '<4 seeders',
+            data: data.map(d => Number(d.lowSeedersTB || 0).toFixed(2)),
+            backgroundColor: 'rgba(248, 113, 113, 0.55)',
+            borderColor: 'rgba(248, 113, 113, 1)',
+            fill: true,
+            order: 3
+          },
+          {
+            label: '4-10 seeders',
+            data: data.map(d => Number(d.mediumSeedersTB || 0).toFixed(2)),
+            backgroundColor: 'rgba(251, 191, 36, 0.55)',
+            borderColor: 'rgba(251, 191, 36, 1)',
+            fill: true,
+            order: 2
+          },
+          {
+            label: '>10 seeders',
+            data: data.map(d => Number(d.highSeedersTB || 0).toFixed(2)),
+            backgroundColor: 'rgba(52, 211, 153, 0.55)',
+            borderColor: 'rgba(52, 211, 153, 1)',
+            fill: true,
+            order: 1
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: {
+          x: { title: { display: true, text: 'Date' } },
+          y: {
+            stacked: true,
+            beginAtZero: true,
+            title: { display: true, text: 'Terabytes (TiB)' },
+            ticks: { callback: v => v + ' TB' }
+          }
+        },
+        plugins: {
+          legend: { display: true, position: 'top' },
+          tooltip: { mode: 'index', intersect: false }
+        },
+        interaction: { mode: 'nearest', axis: 'x', intersect: false }
+      }
+    });
+  } catch (err) {
+    console.error('Failed to render seeder stats chart:', err);
+  }
+})();
+</script>
+{% endblock %}

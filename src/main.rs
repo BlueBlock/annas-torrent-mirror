@@ -1,0 +1,314 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tracing::{error, info, warn};
+use tracing_subscriber::EnvFilter;
+
+use annas_torrent_mirror::config::{Cli, Command, ImportArgs, ScrapeArgs, ServeArgs, StatusArgs};
+use annas_torrent_mirror::db::SqliteStore;
+use annas_torrent_mirror::ingest::{build_http_client, ingest_json_feed, ingest_torrent_directory};
+use annas_torrent_mirror::models::format_data_size;
+use annas_torrent_mirror::scraper::run_scrape_pass;
+use annas_torrent_mirror::web::{AppState, build_router};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    init_tracing();
+
+    let cli = Cli::parse();
+    match cli.command {
+        Some(Command::Serve(args)) => run_serve(args).await,
+        None => run_serve(cli.serve).await,
+        Some(Command::Import(args)) => run_import(args).await,
+        Some(Command::Scrape(args)) => run_scrape_once(args).await,
+        Some(Command::Status(args)) => run_status(args),
+    }
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("annas_torrent_mirror=info,tower_http=info"));
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+async fn run_serve(args: ServeArgs) -> Result<()> {
+    let db_path = args.db_path();
+    let torrents_dir = args.torrents_mirror_dir();
+    if args.mirror_torrents {
+        tokio::fs::create_dir_all(&torrents_dir).await?;
+    }
+
+    let store = SqliteStore::open(&db_path)?;
+    let client = build_http_client()?;
+
+    // Ensure today's daily seeder snapshot exists if the catalog already has data.
+    {
+        let s = store.clone();
+        let _ = tokio::task::spawn_blocking(move || s.refresh_daily_seeder_stats()).await;
+    }
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    // Background worker 1: Periodic JSON feed + local .torrent directory ingestion.
+    if !args.feeds.is_empty() || !args.torrent_dirs.is_empty() {
+        let worker_args = args.clone();
+        let worker_store = store.clone();
+        let worker_client = client.clone();
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            loop {
+                run_configured_ingest(&worker_client, &worker_store, &worker_args).await;
+                if worker_args.feed_interval_hours == 0 {
+                    break;
+                }
+                let sleep_dur = Duration::from_secs(worker_args.feed_interval_hours * 3600);
+                tokio::select! {
+                    _ = tokio::time::sleep(sleep_dur) => {}
+                    _ = rx.changed() => break,
+                }
+            }
+        });
+    }
+
+    // Background worker 2: Periodic multi-tracker scraping.
+    if args.scrape_interval_mins > 0 {
+        let worker_store = store.clone();
+        let worker_client = client.clone();
+        let trackers = args.fallback_trackers.clone();
+        let concurrency = args.scrape_concurrency;
+        let interval = Duration::from_secs(args.scrape_interval_mins * 60);
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(interval) => {}
+                    _ = rx.changed() => break,
+                }
+                if let Err(e) =
+                    run_scrape_pass(&worker_client, &worker_store, &trackers, concurrency, 0).await
+                {
+                    error!(error = %e, "background tracker scrape failed");
+                }
+            }
+        });
+    }
+
+    // Background worker 3: Daily seeder stats + history rollup/pruning.
+    {
+        let worker_store = store.clone();
+        let retention_days = args.history_retention_days;
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            let interval = Duration::from_secs(24 * 3600);
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(interval) => {}
+                    _ = rx.changed() => break,
+                }
+                let s = worker_store.clone();
+                match tokio::task::spawn_blocking(move || -> Result<usize> {
+                    s.refresh_daily_seeder_stats()?;
+                    s.rollup_and_prune_history(retention_days)
+                })
+                .await
+                {
+                    Ok(Ok(pruned)) => {
+                        info!(
+                            pruned_rows = pruned,
+                            "daily stats refresh & history rollup complete"
+                        );
+                    }
+                    Ok(Err(e)) => error!(error = %e, "daily stats/rollup failed"),
+                    Err(e) => error!(error = %e, "daily stats task panicked"),
+                }
+            }
+        });
+    }
+
+    let state = Arc::new(AppState {
+        store,
+        mirror_torrents: args.mirror_torrents,
+        torrents_dir,
+    });
+
+    let app = build_router(state);
+    let addr: SocketAddr = format!("{}:{}", args.host, args.port)
+        .parse()
+        .with_context(|| format!("invalid bind address {}:{}", args.host, args.port))?;
+
+    let listener = TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("binding HTTP listener on {addr}"))?;
+
+    info!(address = %addr, db = %db_path.display(), "AnnasTorrentMirror listening");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(shutdown_tx))
+        .await
+        .context("HTTP server error")?;
+
+    info!("shutdown complete");
+    Ok(())
+}
+
+async fn run_configured_ingest(client: &reqwest::Client, store: &SqliteStore, args: &ServeArgs) {
+    let mirror_dir = args.mirror_torrents.then(|| args.torrents_mirror_dir());
+    for feed in &args.feeds {
+        match ingest_json_feed(client, store, feed, None, mirror_dir.as_deref()).await {
+            Ok(summary) => info!(feed = %feed, ?summary, "ingested JSON feed"),
+            Err(e) => warn!(feed = %feed, error = %e, "failed ingesting JSON feed"),
+        }
+    }
+    for dir in &args.torrent_dirs {
+        match ingest_torrent_directory(
+            store,
+            dir,
+            &args.default_top_group,
+            &args.default_group,
+            None,
+            mirror_dir.as_deref(),
+        )
+        .await
+        {
+            Ok(summary) => {
+                info!(dir = %dir.display(), ?summary, "ingested local .torrent directory")
+            }
+            Err(e) => {
+                warn!(dir = %dir.display(), error = %e, "failed ingesting .torrent directory")
+            }
+        }
+    }
+    let s = store.clone();
+    let _ = tokio::task::spawn_blocking(move || s.refresh_daily_seeder_stats()).await;
+}
+
+async fn run_import(args: ImportArgs) -> Result<()> {
+    let db_path = args.directory.join("torrents.db");
+    let store = SqliteStore::open(&db_path)?;
+    let client = build_http_client()?;
+    let mirror_dir = args
+        .mirror_torrents
+        .then(|| args.directory.join("assets").join("torrents"));
+
+    if let Some(legacy_path) = &args.legacy_sqlite {
+        let source = args
+            .source
+            .clone()
+            .unwrap_or_else(|| format!("sqlite:{}", legacy_path.display()));
+        let s = store.clone();
+        let p = legacy_path.clone();
+        let report =
+            tokio::task::spawn_blocking(move || s.import_from_legacy_sqlite(&p, &source)).await??;
+        info!(
+            path = %legacy_path.display(),
+            processed = report.processed,
+            skipped_invalid = report.skipped_invalid_btih,
+            "imported legacy SQLite DB"
+        );
+    }
+
+    for feed in &args.json_feeds {
+        let summary = ingest_json_feed(
+            &client,
+            &store,
+            feed,
+            args.source.as_deref(),
+            mirror_dir.as_deref(),
+        )
+        .await?;
+        info!(feed = %feed, ?summary, "imported JSON feed");
+    }
+
+    for dir in &args.torrent_dirs {
+        let summary = ingest_torrent_directory(
+            &store,
+            dir,
+            &args.top_group,
+            &args.group,
+            args.source.as_deref(),
+            mirror_dir.as_deref(),
+        )
+        .await?;
+        info!(dir = %dir.display(), ?summary, "imported .torrent directory");
+    }
+
+    let daily = {
+        let s = store.clone();
+        tokio::task::spawn_blocking(move || s.refresh_daily_seeder_stats()).await??
+    };
+    info!(?daily, "refreshed daily seeder statistics");
+    Ok(())
+}
+
+async fn run_scrape_once(args: ScrapeArgs) -> Result<()> {
+    let db_path = args.directory.join("torrents.db");
+    let store = SqliteStore::open(&db_path)?;
+    let client = build_http_client()?;
+    let summary = run_scrape_pass(
+        &client,
+        &store,
+        &args.fallback_trackers,
+        args.concurrency,
+        args.limit,
+    )
+    .await?;
+    println!(
+        "Scrape complete: targets={}, trackers_queried={}, trackers_failed={}, torrents_updated={}",
+        summary.targets,
+        summary.trackers_queried,
+        summary.trackers_failed,
+        summary.torrents_updated
+    );
+    Ok(())
+}
+
+fn run_status(args: StatusArgs) -> Result<()> {
+    let db_path = args.directory.join("torrents.db");
+    let store = SqliteStore::open(&db_path)?;
+    let summary = store.fetch_catalog_summary()?;
+    println!("Database:         {}", db_path.display());
+    println!("Total torrents:   {}", summary.total_torrents);
+    println!("Active torrents:  {}", summary.active_torrents);
+    println!(
+        "Active data size: {}",
+        format_data_size(summary.total_data_bytes)
+    );
+    println!("Low seeders (<4): {}", summary.low_seeder_torrents);
+    println!("Zero seeders:     {}", summary.zero_seeder_torrents);
+    println!("Groups:           {}", summary.group_count);
+    println!(
+        "Last scraped at:  {}",
+        summary.last_scraped_at.as_deref().unwrap_or("never")
+    );
+    Ok(())
+}
+
+async fn shutdown_signal(shutdown_tx: watch::Sender<bool>) {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    info!("shutdown signal received");
+    let _ = shutdown_tx.send(true);
+}

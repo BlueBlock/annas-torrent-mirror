@@ -1,0 +1,39 @@
+[package]
+name = "annas-torrent-mirror"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Self-hosted torrent catalog, multi-tracker health monitor, and seeding list generator for archival torrent preservation"
+license = "MIT"
+repository = "https://github.com/BlueBlock/annas-torrent-mirror"
+readme = "README.md"
+
+[dependencies]
+anyhow = "1"
+askama = "0.13"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
+rusqlite = { version = "0.35", features = ["bundled"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "fs", "sync"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

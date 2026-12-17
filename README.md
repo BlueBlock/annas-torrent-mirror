@@ -1,0 +1,112 @@
+# AnnasTorrentMirror (Rust Edition)
+
+A self-hosted, single-binary archival torrent catalog, multi-tracker health monitor, and seeding-list generator written in Rust.
+
+Originally inspired by [teamcoltra/AnnasTorrentMirror](https://github.com/teamcoltra/AnnasTorrentMirror), this maintained fork is a clean-room Rust rewrite designed to keep working cleanly without relying on a single central upstream website:
+
+- **Multi-source ingestion:** Import archived `torrents.json` snapshots (local files or community mirror URLs), drop in new `.torrent` files directly (parsed with pure-Rust bencode + SHA-1 `btih` hashing), or migrate/import legacy `torrents.db` SQLite databases automatically on startup.
+- **Concurrent multi-tracker scraping:** Pure-Rust async BEP 15 UDP and BEP 48 HTTP/HTTPS tracker scraping using each torrent's magnet/embedded trackers plus configurable fallbacks.
+- **Stats-preserving catalog updates:** Re-importing feeds never wipes out your locally scraped seeder/leecher counts.
+- **Compact SQLite storage:** Bundled SQLite (no external C/GCC toolchain required), WAL mode, indexed queries, and automatic daily history rollups so long-running instances stay fast.
+- **100% offline web UI:** Embedded CSS and vendored Chart.js (`rust-embed`) — zero third-party CDNs, zero telemetry.
+- **Backward-compatible HTTP API:** Preserves `/`, `/full/{group}`, `/stats/{btih}`, `/seeder-stats`, `/json`, and `/generate-torrent-list` (JSON, XML, TXT), plus adds `/api/stats`, `/healthz`, and catalog search (`/?q=...`).
+
+## Quick Start
+
+### Build from Source
+
+Requires Rust 1.85+ (`cargo`):
+
+```bash
+cargo build --release
+```
+
+The resulting binary is at `target/release/annas-torrent-mirror` (`.exe` on Windows) with SQLite and all web assets embedded.
+
+### Import Catalog Data
+
+Import from an archived `torrents.json` file, a remote community mirror URL, a directory of new `.torrent` files, or a legacy Go `torrents.db`:
+
+```bash
+# Import a local torrents.json snapshot
+./annas-torrent-mirror import --directory ./data --json ./torrents.json
+
+# Import new .torrent files directly from a folder
+./annas-torrent-mirror import --directory ./data --torrent-dir ./new-torrents --group community
+
+# Merge a legacy torrents.db snapshot
+./annas-torrent-mirror import --directory ./data --sqlite ./legacy-torrents.db
+```
+
+> **Automatic migration:** Pointing `serve` directly at a directory containing an existing legacy `torrents.db` automatically upgrades the schema in place (preserving all existing torrents, scrape history, and daily stats).
+
+### Run the Web Server
+
+```bash
+./annas-torrent-mirror serve \
+  --directory ./data \
+  --port 8080 \
+  --feed ./torrents.json \
+  --torrent-dir ./new-torrents \
+  --scrape-interval-mins 30
+```
+
+Open `http://localhost:8080`.
+
+### One-Off Commands
+
+```bash
+# Run a single multi-tracker scrape pass and exit
+./annas-torrent-mirror scrape --directory ./data --limit 200
+
+# Inspect database summary
+./annas-torrent-mirror status --directory ./data
+```
+
+### Run with Docker
+
+```bash
+docker compose up --build -d
+```
+
+Mount your data directory to `/data` and configure feeds, trackers, and intervals via `ATM_*` environment variables (see [compose.yaml](compose.yaml)).
+
+## Configuration (CLI Flags & Environment Variables)
+
+| Flag | Env Var | Default | Description |
+|---|---|---|---|
+| `--host` | `ATM_HOST` | `0.0.0.0` | HTTP bind address |
+| `--port` / `-p` | `ATM_PORT` | `8080` | HTTP bind port |
+| `--directory` / `-d` | `ATM_DIRECTORY` | `.` | Data directory for `torrents.db` and mirrored `.torrent` files |
+| `--torrents` | `ATM_MIRROR_TORRENTS` | `false` | Download and serve `.torrent` files from `/assets/torrents/{btih}.torrent` |
+| `--feed` | `ATM_FEEDS` | *(empty)* | Repeatable / comma-separated `torrents.json` file paths or URLs |
+| `--torrent-dir` | `ATM_TORRENT_DIRS` | *(empty)* | Repeatable / comma-separated local directories of `.torrent` files |
+| `--tracker` | `ATM_TRACKERS` | `udp://tracker.opentrackr.org:1337/announce` | Fallback tracker URLs when a torrent has no trackers |
+| `--feed-interval-hours` | `ATM_FEED_INTERVAL_HOURS` | `24` | Periodic feed refresh interval (`0` = once on startup) |
+| `--scrape-interval-mins` | `ATM_SCRAPE_INTERVAL_MINS` | `30` | Background tracker scrape interval (`0` = disabled) |
+| `--scrape-concurrency` | `ATM_SCRAPE_CONCURRENCY` | `8` | Max concurrent tracker scrape workers |
+| `--history-retention-days` | `ATM_HISTORY_RETENTION_DAYS` | `30` | Days of raw per-scrape rows kept before daily rollup |
+
+## HTTP Endpoints
+
+- `GET /` — Catalog dashboard, daily seeder chart, seeding list generator, and search (`?q=...`)
+- `GET /full/{group}` — Full list of torrents in a group
+- `GET /stats/{btih}` — Detailed torrent metadata, tracker list, and daily seeder history chart
+- `GET /seeder-stats` — Daily TB totals by seeder health bucket (JSON)
+- `GET /json` — Full catalog export in `torrents.json` schema (enables mirror-to-mirror federation)
+- `GET /api/stats` — Summary catalog statistics (JSON)
+- `GET /healthz` — Service & database health check
+- `POST /generate-torrent-list` — Prioritized seeding list (`maxTB`, `listType=magnet|torrent|both`, `format=json|xml|txt`, optional `group`, `includeZeroSeeders`)
+- `GET /assets/*` — Embedded offline assets & validated mirrored `.torrent` files
+
+## Development
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+```
+
+## License
+
+MIT License — see [LICENSE](LICENSE). Vendored Chart.js license is preserved in [assets/js/CHARTJS_LICENSE.md](assets/js/CHARTJS_LICENSE.md).

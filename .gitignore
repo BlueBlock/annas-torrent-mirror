@@ -1,0 +1,16 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+
+# Runtime database & downloaded torrent mirror files
+*.db
+*.db-shm
+*.db-wal
+data/
+assets/torrents/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

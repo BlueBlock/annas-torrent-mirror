@@ -1,0 +1,166 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+/// Self-hosted archival torrent catalog, multi-tracker health monitor, and seeding list generator.
+#[derive(Debug, Parser)]
+#[command(name = "annas-torrent-mirror", version, about)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
+    #[command(flatten)]
+    pub serve: ServeArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run the web server and optional background feed/tracker workers (default if no subcommand is given)
+    Serve(ServeArgs),
+    /// Import torrents from local/remote JSON feeds, .torrent directories, or a legacy SQLite DB and exit
+    Import(ImportArgs),
+    /// Run a single multi-tracker scrape pass against the database and exit
+    Scrape(ScrapeArgs),
+    /// Print summary statistics for the local SQLite database
+    Status(StatusArgs),
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ServeArgs {
+    /// Interface/IP to bind the HTTP server to
+    #[arg(long, env = "ATM_HOST", default_value = "0.0.0.0")]
+    pub host: String,
+
+    /// Port to run the HTTP server on
+    #[arg(short, long, env = "ATM_PORT", default_value_t = 8080)]
+    pub port: u16,
+
+    /// Directory to store torrents.db and mirrored torrent files
+    #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
+    pub directory: PathBuf,
+
+    /// Download and locally host .torrent files from feed URLs
+    #[arg(
+        long = "torrents",
+        env = "ATM_MIRROR_TORRENTS",
+        default_value_t = false
+    )]
+    pub mirror_torrents: bool,
+
+    /// JSON catalog feeds (local file path or http/https URL). Repeatable or comma-separated.
+    #[arg(long = "feed", env = "ATM_FEEDS", value_delimiter = ',')]
+    pub feeds: Vec<String>,
+
+    /// Local directories to scan for .torrent files (supports adding new torrents directly). Repeatable.
+    #[arg(long = "torrent-dir", env = "ATM_TORRENT_DIRS", value_delimiter = ',')]
+    pub torrent_dirs: Vec<PathBuf>,
+
+    /// Default group name assigned to directly imported .torrent files
+    #[arg(long, env = "ATM_DEFAULT_GROUP", default_value = "community")]
+    pub default_group: String,
+
+    /// Default top-level group name assigned to directly imported .torrent files
+    #[arg(long, env = "ATM_DEFAULT_TOP_GROUP", default_value = "local_import")]
+    pub default_top_group: String,
+
+    /// Fallback tracker URLs used when a torrent has no trackers in its magnet link or metadata
+    #[arg(
+        long = "tracker",
+        env = "ATM_TRACKERS",
+        value_delimiter = ',',
+        default_values_t = vec!["udp://tracker.opentrackr.org:1337/announce".to_string()]
+    )]
+    pub fallback_trackers: Vec<String>,
+
+    /// Feed refresh interval in hours (0 disables periodic feed refresh)
+    #[arg(long, env = "ATM_FEED_INTERVAL_HOURS", default_value_t = 24)]
+    pub feed_interval_hours: u64,
+
+    /// Tracker scrape interval in minutes (0 disables background scraping)
+    #[arg(long, env = "ATM_SCRAPE_INTERVAL_MINS", default_value_t = 30)]
+    pub scrape_interval_mins: u64,
+
+    /// Maximum concurrent tracker scrape workers
+    #[arg(long, env = "ATM_SCRAPE_CONCURRENCY", default_value_t = 8)]
+    pub scrape_concurrency: usize,
+
+    /// Raw per-scrape history retention in days before rolling up to daily averages
+    #[arg(long, env = "ATM_HISTORY_RETENTION_DAYS", default_value_t = 30)]
+    pub history_retention_days: i64,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ImportArgs {
+    /// Directory containing torrents.db
+    #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
+    pub directory: PathBuf,
+
+    /// JSON catalog feeds (local file path or http/https URL)
+    #[arg(long = "json", value_delimiter = ',')]
+    pub json_feeds: Vec<String>,
+
+    /// Directories containing .torrent files to ingest
+    #[arg(long = "torrent-dir", value_delimiter = ',')]
+    pub torrent_dirs: Vec<PathBuf>,
+
+    /// Legacy SQLite torrents.db file to merge into this database
+    #[arg(long = "sqlite")]
+    pub legacy_sqlite: Option<PathBuf>,
+
+    /// Download .torrent files referenced by imported JSON feeds
+    #[arg(long = "mirror-torrents", default_value_t = false)]
+    pub mirror_torrents: bool,
+
+    /// Default group name for imported .torrent files
+    #[arg(long, default_value = "community")]
+    pub group: String,
+
+    /// Default top-level group name for imported .torrent files
+    #[arg(long, default_value = "local_import")]
+    pub top_group: String,
+
+    /// Source tag recorded on imported rows
+    #[arg(long)]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ScrapeArgs {
+    /// Directory containing torrents.db
+    #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
+    pub directory: PathBuf,
+
+    /// Fallback tracker URLs
+    #[arg(
+        long = "tracker",
+        env = "ATM_TRACKERS",
+        value_delimiter = ',',
+        default_values_t = vec!["udp://tracker.opentrackr.org:1337/announce".to_string()]
+    )]
+    pub fallback_trackers: Vec<String>,
+
+    /// Maximum concurrent tracker scrape workers
+    #[arg(long, default_value_t = 8)]
+    pub concurrency: usize,
+
+    /// Limit number of torrents scraped in this run (0 = all)
+    #[arg(long, default_value_t = 0)]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct StatusArgs {
+    /// Directory containing torrents.db
+    #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
+    pub directory: PathBuf,
+}
+
+impl ServeArgs {
+    pub fn db_path(&self) -> PathBuf {
+        self.directory.join("torrents.db")
+    }
+
+    pub fn torrents_mirror_dir(&self) -> PathBuf {
+        self.directory.join("assets").join("torrents")
+    }
+}

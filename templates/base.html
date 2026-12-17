@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AnnasTorrentMirror{% endblock %}</title>
+  <link rel="icon" type="image/x-icon" href="/assets/favicon.ico">
+  <link rel="stylesheet" href="/assets/css/style.css">
+  <script src="/assets/js/chart.umd.js"></script>
+</head>
+<body>
+  <div class="container">
+    <header class="site-header">
+      <h1><a href="/">AnnasTorrentMirror</a></h1>
+      <nav>
+        <a href="/">Catalog</a>
+        <a href="/json">JSON Feed</a>
+        <a href="/seeder-stats">Seeder Stats API</a>
+        <a href="/api/stats">Summary API</a>
+      </nav>
+    </header>
+
+    {% block content %}{% endblock %}
+
+    <footer class="site-footer">
+      <span>AnnasTorrentMirror — self-hosted archival torrent catalog &amp; tracker monitor (offline assets, zero external CDNs).</span>
+      <span><a href="/healthz">healthz</a></span>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block title %}{{ torrent.display_name }} — AnnasTorrentMirror{% endblock %}
+
+{% block content %}
+<div class="group-header" style="margin-top:0;">
+  <h2>{{ torrent.display_name }}</h2>
+  <a href="/full/{{ torrent.group_name }}">&larr; {{ torrent.group_name }}</a>
+</div>
+
+<div class="table-scroll" style="margin-bottom:24px;">
+  <table>
+    <tbody>
+      <tr><th>Infohash (BTIH)</th><td class="mono">{{ torrent.btih }}</td></tr>
+      <tr><th>Group</th><td><span class="badge">{{ torrent.top_level_group_name }}</span> {{ torrent.group_name }}</td></tr>
+      <tr><th>Date Added</th><td>{{ torrent.added_raw }}</td></tr>
+      <tr><th>Seeders / Leechers / Completed</th><td>{{ torrent.status_dot }} {{ torrent.formatted_seeders }} / {{ torrent.formatted_leechers }} / {{ torrent.completed }}</td></tr>
+      <tr><th>Data Size</th><td>{{ torrent.data_size_formatted }} ({{ torrent.num_files }} files)</td></tr>
+      <tr><th>Type / Flags</th><td>
+        <span class="badge">{{ torrent.metadata_label }}</span>
+        {% if torrent.obsolete %}<span class="badge badge-warn">obsolete</span>{% endif %}
+        {% if torrent.embargo %}<span class="badge badge-warn">embargo</span>{% endif %}
+        {% if torrent.partially_broken %}<span class="badge badge-warn">partially broken</span>{% endif %}
+      </td></tr>
+      <tr><th>Source</th><td class="mono">{{ torrent.source }}</td></tr>
+      <tr><th>Last Scraped</th><td>{{ torrent.stats_scraped_at }} <span class="muted">({{ torrent.scraped_ago }})</span></td></tr>
+      <tr><th>Download Links</th><td>
+        {% if torrent.has_safe_magnet %}<a href="{{ torrent.magnet_link }}">Magnet Link</a>{% endif %}
+        {% if mirror_torrents %}
+          {% if torrent.has_safe_magnet %} &middot; {% endif %}
+          <a href="/assets/torrents/{{ torrent.btih }}.torrent">Local .torrent</a>
+        {% else if torrent.has_safe_url %}
+          {% if torrent.has_safe_magnet %} &middot; {% endif %}
+          <a href="{{ torrent.url }}">Upstream .torrent</a>
+        {% endif %}
+      </td></tr>
+      {% if !trackers.is_empty() %}
+      <tr><th>Trackers</th><td class="mono">{% for tr in trackers %}{{ tr }}<br>{% endfor %}</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+
+<section class="panel">
+  <h2>Daily Average Seeder History</h2>
+  <div class="chart-wrap">
+    <canvas id="seederChart"></canvas>
+  </div>
+  <p id="historyEmpty" class="empty-note" style="display:none;">
+    No historical tracker scrape samples recorded for this torrent yet.
+  </p>
+</section>
+
+<script>
+(function () {
+  const seederData = {{ history_json|safe }};
+  const canvas = document.getElementById('seederChart');
+  const emptyEl = document.getElementById('historyEmpty');
+  if (!Array.isArray(seederData) || seederData.length === 0) {
+    canvas.parentElement.style.display = 'none';
+    emptyEl.style.display = 'block';
+    return;
+  }
+
+  const maxYValue = Math.max(0, ...seederData.map(d => Number(d.seeders || 0)));
+  const suggestedMax = Math.ceil(maxYValue / 10) * 10 + 5;
+
+  new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels: seederData.map(d => d.date),
+      datasets: [{
+        label: 'Average Daily Seeders',
+        data: seederData.map(d => d.seeders),
+        borderColor: 'rgb(56, 189, 248)',
+        backgroundColor: 'rgba(56, 189, 248, 0.15)',
+        fill: true,
+        tension: 0.15
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { title: { display: true, text: 'Date' } },
+        y: {
+          beginAtZero: true,
+          suggestedMax: suggestedMax,
+          ticks: {
+            stepSize: 1,
+            callback: v => Number.isInteger(v) ? v : null
+          },
+          title: { display: true, text: 'Average Seeders' }
+        }
+      },
+      plugins: {
+        legend: { display: true }
+      }
+    }
+  });
+})();
+</script>
+{% endblock %}

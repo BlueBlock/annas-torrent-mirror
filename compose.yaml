@@ -1,0 +1,23 @@
+services:
+  annas-torrent-mirror:
+    build: .
+    image: annas-torrent-mirror:local
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+      # Optional: mount a drop-in directory for new .torrent files
+      # - ./torrents-in:/torrents-in:ro
+    environment:
+      ATM_HOST: "0.0.0.0"
+      ATM_PORT: "8080"
+      ATM_DIRECTORY: "/data"
+      ATM_MIRROR_TORRENTS: "false"
+      # Comma-separated local paths or URLs for torrents.json feeds:
+      # ATM_FEEDS: "/data/torrents.json"
+      # Comma-separated directories to scan for new .torrent files:
+      # ATM_TORRENT_DIRS: "/torrents-in"
+      ATM_SCRAPE_INTERVAL_MINS: "30"
+      ATM_SCRAPE_CONCURRENCY: "8"
+      ATM_HISTORY_RETENTION_DAYS: "30"

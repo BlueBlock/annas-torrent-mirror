@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block title %}{{ group_name }} — AnnasTorrentMirror{% endblock %}
+
+{% block content %}
+<div class="group-header" style="margin-top:0;">
+  <h2>{{ group_name }} — Full List ({{ torrents.len() }} torrents)</h2>
+  <a href="/">&larr; Back to catalog</a>
+</div>
+
+<div class="table-scroll">
+  <table>
+    <thead>
+      <tr>
+        <th>Torrent Name</th>
+        <th>Date Added</th>
+        <th>Data Size</th>
+        <th>Files</th>
+        <th>Type</th>
+        <th>Status</th>
+        <th>Links</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for t in torrents %}
+      <tr>
+        <td class="{% if t.obsolete %}obsolete{% endif %}">
+          <a href="/stats/{{ t.btih }}">{{ t.display_name }}</a>
+        </td>
+        <td>{{ t.added_date }}</td>
+        <td>{{ t.data_size_formatted }}</td>
+        <td>{{ t.num_files }}</td>
+        <td><span class="badge">{{ t.metadata_label }}</span></td>
+        <td class="status-pill">
+          {{ t.status_dot }} {{ t.formatted_seeders }} seed / {{ t.formatted_leechers }} leech
+          {% if t.aa_currently_seeding %}<span title="Marked as seeded by Anna's Archive">(📓)</span>{% endif %}
+          <span class="muted">{{ t.scraped_ago }}</span>
+        </td>
+        <td>
+          {% if t.has_safe_magnet %}<a href="{{ t.magnet_link }}">Magnet</a>{% endif %}
+          {% if mirror_torrents %}
+            {% if t.has_safe_magnet %} &middot; {% endif %}
+            <a href="/assets/torrents/{{ t.btih }}.torrent">Torrent</a>
+          {% else if t.has_safe_url %}
+            {% if t.has_safe_magnet %} &middot; {% endif %}
+            <a href="{{ t.url }}">Torrent</a>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
