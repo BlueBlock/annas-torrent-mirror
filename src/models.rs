@@ -1,6 +1,8 @@
 use std::collections::HashSet;
+use std::str::FromStr;
 
-use chrono::{DateTime, NaiveDateTime, Utc};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, civil};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -373,34 +375,21 @@ pub fn format_data_size(bytes: i64) -> String {
 
 /// Parse timestamps produced by both legacy Go sqlite3 (`2024-08-20 18:23:21.9950108+07:00`)
 /// and RFC 3339 (`2026-12-17T14:00:00Z`).
-pub fn parse_timestamp(s: &str) -> Option<DateTime<Utc>> {
+pub fn parse_timestamp(s: &str) -> Option<Timestamp> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-        return Some(dt.with_timezone(&Utc));
-    }
-
-    // Legacy Go sqlite3 driver emits space between date and time with fractional seconds + offset.
-    if let Ok(dt) = DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%:z") {
-        return Some(dt.with_timezone(&Utc));
-    }
-    if let Ok(dt) = DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%:z") {
-        return Some(dt.with_timezone(&Utc));
+    if let Ok(ts) = Timestamp::from_str(trimmed) {
+        return Some(ts);
     }
 
     // Naive ISO / SQLite CURRENT_TIMESTAMP formats assumed UTC.
-    for fmt in [
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-    ] {
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
-            return Some(ndt.and_utc());
-        }
+    if let Ok(dt) = civil::DateTime::from_str(trimmed)
+        && let Ok(zoned) = dt.to_zoned(TimeZone::UTC)
+    {
+        return Some(zoned.timestamp());
     }
 
     None
@@ -415,18 +404,18 @@ pub fn format_time_since(date_str: &str) -> String {
         };
     };
 
-    let diff = Utc::now().signed_duration_since(parsed);
-    if diff.num_seconds() < 0 {
+    let secs = Timestamp::now().duration_since(parsed).as_secs();
+    if secs < 0 {
         return "just now".to_string();
     }
-    if diff.num_seconds() < 60 {
-        format!("{}s ago", diff.num_seconds())
-    } else if diff.num_minutes() < 60 {
-        format!("{}m ago", diff.num_minutes())
-    } else if diff.num_hours() < 24 {
-        format!("{}h ago", diff.num_hours())
+    if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3_600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3_600)
     } else {
-        format!("{}d ago", diff.num_days())
+        format!("{}d ago", secs / 86_400)
     }
 }
 

@@ -2,7 +2,7 @@
 name = "annas-torrent-mirror"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 description = "Self-hosted torrent catalog, multi-tracker health monitor, and seeding list generator for archival torrent preservation"
 license = "MIT"
 repository = "https://github.com/BlueBlock/annas-torrent-mirror"
@@ -12,11 +12,11 @@ readme = "README.md"
 anyhow = "1"
 askama = "0.13"
 axum = "0.8"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
-rusqlite = { version = "0.35", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

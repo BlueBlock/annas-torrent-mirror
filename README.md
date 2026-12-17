@@ -15,7 +15,7 @@ Originally inspired by [teamcoltra/AnnasTorrentMirror](https://github.com/teamco
 
 ### Build from Source
 
-Requires Rust 1.85+ (`cargo`):
+Requires Rust 1.89+ (`cargo`):
 
 ```bash
 cargo build --release

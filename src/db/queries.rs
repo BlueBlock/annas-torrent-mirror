@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::db::SqliteStore;
@@ -76,7 +76,7 @@ impl SqliteStore {
     /// Insert or update a batch of torrents inside a single transaction while
     /// preserving locally scraped seeder/leecher stats whenever already present.
     pub fn upsert_torrents(&self, torrents: &[Torrent]) -> Result<UpsertReport> {
-        let now = Utc::now().to_rfc3339();
+        let now = Timestamp::now().to_string();
         self.with_write(|conn| {
             let tx = conn.transaction()?;
             let mut stmt = tx.prepare_cached(
@@ -171,7 +171,7 @@ impl SqliteStore {
         if results.is_empty() {
             return Ok(0);
         }
-        let scraped_at = Utc::now().to_rfc3339();
+        let scraped_at = Timestamp::now().to_string();
         self.with_write(|conn| {
             let tx = conn.transaction()?;
             let mut update_stmt = tx.prepare_cached(
@@ -233,7 +233,7 @@ impl SqliteStore {
             .map_err(Into::into)
         })?;
 
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let today = Timestamp::now().strftime("%Y-%m-%d").to_string();
         self.with_write(|conn| {
             conn.execute(
                 r#"
@@ -263,8 +263,12 @@ impl SqliteStore {
         if retention_days <= 0 {
             return Ok(0);
         }
-        let cutoff = (Utc::now() - chrono::Duration::days(retention_days))
-            .format("%Y-%m-%d")
+        let cutoff = Timestamp::now()
+            .checked_sub(SignedDuration::from_hours(
+                retention_days.saturating_mul(24),
+            ))
+            .unwrap_or_else(|_| Timestamp::now())
+            .strftime("%Y-%m-%d")
             .to_string();
 
         self.with_write(|conn| {

@@ -5,7 +5,7 @@ Thank you for considering contributing to **AnnasTorrentMirror**!
 ## Development Setup
 
 Requirements:
-- Rust `1.85+` (`rustup` with `rustfmt` and `clippy`)
+- Rust `1.89+` (`rustup` with `rustfmt` and `clippy`)
 - No external C/SQLite system packages are required (`rusqlite` uses bundled SQLite).
 
 ```bash

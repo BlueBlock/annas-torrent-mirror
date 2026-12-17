@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sha1::{Digest, Sha1};
 use thiserror::Error;
 use url::form_urlencoded;
@@ -297,9 +297,9 @@ pub fn parse_torrent_file(
     let added_date = root_dict
         .get(b"creation date".as_slice())
         .and_then(BValue::as_int)
-        .and_then(|ts| DateTime::<Utc>::from_timestamp(ts, 0))
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
-        .unwrap_or_else(|| Utc::now().format("%Y-%m-%d").to_string());
+        .and_then(|ts| Timestamp::from_second(ts).ok())
+        .map(|dt| dt.strftime("%Y-%m-%d").to_string())
+        .unwrap_or_else(|| Timestamp::now().strftime("%Y-%m-%d").to_string());
 
     let magnet_link = build_magnet_link(&btih, &display_name, &trackers);
 

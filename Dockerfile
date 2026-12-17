@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM rust:1.88-slim-bookworm AS builder
+FROM rust:1-slim-trixie AS builder
 
 WORKDIR /src
 
@@ -18,7 +18,7 @@ RUN mkdir -p src \
 COPY src ./src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 LABEL org.opencontainers.image.title="AnnasTorrentMirror" \
       org.opencontainers.image.description="Self-hosted archival torrent catalog, multi-tracker health monitor, and seeding list generator" \
@@ -26,6 +26,7 @@ LABEL org.opencontainers.image.title="AnnasTorrentMirror" \
       org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home app \
