@@ -36,10 +36,11 @@ Security reports are especially welcome for:
 
 ## Security Architecture Highlights
 
+- **No `unsafe` Rust:** Enforced at compile time via `#![forbid(unsafe_code)]` and `[lints.rust] unsafe_code = "forbid"`, with release builds compiled using `lto = true`, `panic = "abort"`, and `--locked`.
 - **Strict BTIH & path hygiene:** Every infohash entering storage or mirrored `.torrent` paths is validated as 40 lowercase hex characters (`normalize_btih`); exported `.torrent` filenames are sanitized against traversal and reserved platform names; mirrored `.torrent` files are SHA-1 verified against their BEP 3 `info` dictionary before atomic write.
-- **Bounded parsing:** Pure-Rust bencode parser enforces explicit nesting-depth and size bounds; Askama templates auto-escape HTML and filter unsafe URL schemes.
+- **HTTP hardening & bounded parsing:** Pure-Rust bencode parser enforces explicit nesting-depth and size bounds; Axum enforces a 64 KiB request body limit and sets strict offline security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: no-referrer`, `Permissions-Policy`); Askama templates auto-escape HTML and filter unsafe URL schemes.
 - **100% offline & zero telemetry:** All CSS, JavaScript, and Chart.js assets are embedded at compile time via `rust-embed` with zero third-party CDNs and no unconfigured phone-home requests.
-- **Least-privilege container:** Runs on `debian:trixie-slim` as non-root UID `10001`, built reproducibly with `cargo build --release --locked`.
+- **Least-privilege container:** Runs on digest-pinned `debian:trixie-slim` as non-root UID `10001`, built reproducibly from digest-pinned `rust:1-slim-trixie` with `cargo build --release --locked`.
 - **Supply-chain hardening:**
   - Dependencies are locked in `Cargo.lock` and audited by `cargo-deny` (advisories, yanked crates, wildcards, licenses, and registry sources).
   - All GitHub Actions are commit-SHA pinned and audited by `zizmor`, CodeQL, and OpenSSF Scorecard; Dependabot enforces a 7-day cooldown on routine updates.

@@ -1,6 +1,6 @@
 [package]
 name = "annas-torrent-mirror"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Self-hosted torrent catalog, multi-tracker health monitor, and seeding list generator for archival torrent preservation"
@@ -23,7 +23,7 @@ serde_json = "1"
 sha1 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "fs", "sync"] }
-tower-http = { version = "0.6", features = ["compression-gzip", "trace"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "limit", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
@@ -32,8 +32,17 @@ url = "2"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true
