@@ -4,12 +4,14 @@ Clean-room Rust rewrite of `AnnasTorrentMirror` (originally inspired by `teamcol
 
 ## Repository Layout
 
-- `src/main.rs` — CLI entrypoint (`serve`, `import`, `scrape`, `pack`, `status`), `tracing` setup, background workers, graceful shutdown.
+- `src/main.rs` — CLI entrypoint (`serve`, `import`, `scrape`, `pack`, `fetch-metadata`, `discover`, `status`), `tracing` setup, background workers, graceful shutdown.
 - `src/config.rs` — `clap` CLI & `ATM_*` environment configuration structs.
 - `src/models.rs` — Canonical domain models (`Torrent`, `TorrentView`, `GroupData`, `CatalogSummary`, `DailySeederStat`), BTIH validation (`normalize_btih`), safe `.torrent` filename sanitization (`sanitize_torrent_filename`), magnet tracker extraction, and legacy/RFC3339 timestamp parsing.
 - `src/pack.rs` — `pack` CLI seeding-pack exporter that materializes SHA-1-verified `.torrent` files (and optional magnet lists) into a BitTorrent client watch folder.
-- `src/db/mod.rs` — `SqliteStore` wrapping separated read/write `rusqlite` connections (WAL mode, 5s `busy_timeout`, automatic idempotent v1→v2 schema migrations).
-- `src/db/queries.rs` — Batched stats-preserving upserts (`ON CONFLICT(btih) DO UPDATE`), scrape result recording, daily TB aggregation, history rollup/pruning (`daily_torrent_history`), deterministic catalog queries, seeding list packing, and legacy SQLite DB import.
+- `src/db/mod.rs` — `SqliteStore` wrapping separated read/write `rusqlite` connections (WAL mode, 5s `busy_timeout`, automatic idempotent v1→v3 schema migrations including `discovery_state`).
+- `src/db/queries.rs` — Batched stats-preserving upserts (`ON CONFLICT(btih) DO UPDATE`), scrape result recording, daily TB aggregation, history rollup/pruning (`daily_torrent_history`), discovery state checkpoints, metadata candidate queries, deterministic catalog queries, seeding list packing, and legacy SQLite DB import.
+- `src/discover/mod.rs` — Opt-in structured feed discovery worker supporting Wayback Machine CDX snapshots, GitHub Releases / raw manifests, Internet Archive item metadata, and federated `/json` peers with ETag/digest deduplication.
+- `src/metadata/` — Pure-Rust BEP 15/HTTP peer discovery (`peers.rs`), BEP 10/BEP 9 `ut_metadata` metadata-only fetcher (`bep9.rs`), and SHA-1-verified atomic `.torrent` materializer (`mod.rs`).
 - `src/ingest/bencode.rs` — Bounds-checked, stack-limited pure-Rust bencode parser & BEP 3 SHA-1 `btih` infohash calculator for `.torrent` files.
 - `src/ingest/json_feed.rs` — Forgiving `torrents.json` parser (raw array or `{ "torrents": [...] }`).
 - `src/ingest/mod.rs` — Multi-source orchestrator for local/HTTP JSON feeds (including `|`-separated mirror failover), recursive `.torrent` directories, and SHA-1-verified atomic `.torrent` mirroring.

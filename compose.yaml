@@ -23,3 +23,10 @@ services:
       ATM_SCRAPE_INTERVAL_MINS: "30"
       ATM_SCRAPE_CONCURRENCY: "8"
       ATM_HISTORY_RETENTION_DAYS: "30"
+      # Opt-in BEP 9 metadata-only .torrent materializer (zero payload downloaded):
+      ATM_FETCH_METADATA: "false"
+      ATM_METADATA_INTERVAL_MINS: "60"
+      ATM_METADATA_BATCH: "50"
+      # Opt-in structured feed discovery (wayback:..., github:owner/repo[@path], ia:id, peer:https://...):
+      # ATM_DISCOVER_SOURCES: "wayback:annas-archive.gl/dyn/torrents.json"
+      ATM_DISCOVER_INTERVAL_HOURS: "12"

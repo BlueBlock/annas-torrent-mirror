@@ -12,10 +12,13 @@ use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 use annas_torrent_mirror::config::{
-    Cli, Command, ImportArgs, PackArgs, ScrapeArgs, ServeArgs, StatusArgs,
+    Cli, Command, DiscoverArgs, FetchMetadataArgs, ImportArgs, PackArgs, ScrapeArgs, ServeArgs,
+    StatusArgs,
 };
 use annas_torrent_mirror::db::SqliteStore;
+use annas_torrent_mirror::discover::{DiscoverOptions, run_discovery_pass};
 use annas_torrent_mirror::ingest::{build_http_client, ingest_json_feed, ingest_torrent_directory};
+use annas_torrent_mirror::metadata::{MetadataFetchOptions, fetch_missing_metadata};
 use annas_torrent_mirror::models::format_data_size;
 use annas_torrent_mirror::pack::{PackOptions, pack_seeding_torrents};
 use annas_torrent_mirror::scraper::run_scrape_pass;
@@ -32,6 +35,8 @@ async fn main() -> Result<()> {
         Some(Command::Import(args)) => run_import(args).await,
         Some(Command::Scrape(args)) => run_scrape_once(args).await,
         Some(Command::Pack(args)) => run_pack(args).await,
+        Some(Command::FetchMetadata(args)) => run_fetch_metadata(args).await,
+        Some(Command::Discover(args)) => run_discover(args).await,
         Some(Command::Status(args)) => run_status(args),
     }
 }
@@ -45,7 +50,8 @@ fn init_tracing() {
 async fn run_serve(args: ServeArgs) -> Result<()> {
     let db_path = args.db_path();
     let torrents_dir = args.torrents_mirror_dir();
-    if args.mirror_torrents {
+    let serve_local_torrents = args.mirror_torrents || args.fetch_metadata;
+    if serve_local_torrents {
         tokio::fs::create_dir_all(&torrents_dir).await?;
     }
 
@@ -136,9 +142,79 @@ async fn run_serve(args: ServeArgs) -> Result<()> {
         });
     }
 
+    // Background worker 4: Periodic structured feed discovery (strictly opt-in via ATM_DISCOVER_SOURCES).
+    if !args.discover_sources.is_empty() {
+        let worker_store = store.clone();
+        let worker_client = client.clone();
+        let sources = args.discover_sources.clone();
+        let interval_hours = args.discover_interval_hours;
+        let opts = DiscoverOptions {
+            default_top_group: args.default_top_group.clone(),
+            default_group: args.default_group.clone(),
+            dry_run: false,
+            mirror_torrents_dir: serve_local_torrents.then(|| torrents_dir.clone()),
+            ..DiscoverOptions::default()
+        };
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            loop {
+                match run_discovery_pass(&worker_client, &worker_store, &sources, &opts).await {
+                    Ok(summary) => info!(?summary, "structured discovery pass complete"),
+                    Err(e) => error!(error = %e, "structured discovery pass failed"),
+                }
+                if interval_hours == 0 {
+                    break;
+                }
+                let sleep_dur = Duration::from_secs(interval_hours * 3600);
+                tokio::select! {
+                    _ = tokio::time::sleep(sleep_dur) => {}
+                    _ = rx.changed() => break,
+                }
+            }
+        });
+    }
+
+    // Background worker 5: Periodic BEP 9 metadata materializer (strictly opt-in via ATM_FETCH_METADATA).
+    if args.fetch_metadata {
+        let worker_store = store.clone();
+        let worker_client = client.clone();
+        let worker_dir = torrents_dir.clone();
+        let interval_mins = args.metadata_interval_mins;
+        let opts = MetadataFetchOptions {
+            limit: args.metadata_batch,
+            concurrency: args.metadata_concurrency,
+            group: None,
+            fallback_trackers: args.fallback_trackers.clone(),
+        };
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            // Allow initial feed ingest a short head start before pulling missing metadata.
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+                _ = rx.changed() => return,
+            }
+            loop {
+                match fetch_missing_metadata(&worker_store, &worker_client, &worker_dir, &opts)
+                    .await
+                {
+                    Ok(summary) => info!(?summary, "BEP 9 metadata pass complete"),
+                    Err(e) => error!(error = %e, "BEP 9 metadata pass failed"),
+                }
+                if interval_mins == 0 {
+                    break;
+                }
+                let sleep_dur = Duration::from_secs(interval_mins * 60);
+                tokio::select! {
+                    _ = tokio::time::sleep(sleep_dur) => {}
+                    _ = rx.changed() => break,
+                }
+            }
+        });
+    }
+
     let state = Arc::new(AppState {
         store,
-        mirror_torrents: args.mirror_torrents,
+        mirror_torrents: serve_local_torrents,
         torrents_dir,
     });
 
@@ -163,9 +239,11 @@ async fn run_serve(args: ServeArgs) -> Result<()> {
 }
 
 async fn run_configured_ingest(client: &reqwest::Client, store: &SqliteStore, args: &ServeArgs) {
-    let mirror_dir = args.mirror_torrents.then(|| args.torrents_mirror_dir());
+    let upstream_mirror_dir = args.mirror_torrents.then(|| args.torrents_mirror_dir());
+    let local_mirror_dir =
+        (args.mirror_torrents || args.fetch_metadata).then(|| args.torrents_mirror_dir());
     for feed in &args.feeds {
-        match ingest_json_feed(client, store, feed, None, mirror_dir.as_deref()).await {
+        match ingest_json_feed(client, store, feed, None, upstream_mirror_dir.as_deref()).await {
             Ok(summary) => info!(feed = %feed, ?summary, "ingested JSON feed"),
             Err(e) => warn!(feed = %feed, error = %e, "failed ingesting JSON feed"),
         }
@@ -177,7 +255,7 @@ async fn run_configured_ingest(client: &reqwest::Client, store: &SqliteStore, ar
             &args.default_top_group,
             &args.default_group,
             None,
-            mirror_dir.as_deref(),
+            local_mirror_dir.as_deref(),
         )
         .await
         {
@@ -325,6 +403,60 @@ async fn run_pack(args: PackArgs) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+async fn run_fetch_metadata(args: FetchMetadataArgs) -> Result<()> {
+    let db_path = args.directory.join("torrents.db");
+    let store = SqliteStore::open(&db_path)?;
+    let client = build_http_client()?;
+    let torrents_dir = args.directory.join("assets").join("torrents");
+    let opts = MetadataFetchOptions {
+        limit: args.limit,
+        concurrency: args.concurrency,
+        group: args.group,
+        fallback_trackers: args.fallback_trackers,
+    };
+    let summary = fetch_missing_metadata(&store, &client, &torrents_dir, &opts).await?;
+    println!(
+        "BEP 9 metadata pass complete -> {}: candidates={}, fetched={}, failed={}, skipped_existing={}",
+        torrents_dir.display(),
+        summary.candidates,
+        summary.fetched,
+        summary.failed,
+        summary.skipped_existing
+    );
+    Ok(())
+}
+
+async fn run_discover(args: DiscoverArgs) -> Result<()> {
+    if args.sources.is_empty() {
+        anyhow::bail!(
+            "no discovery sources provided; pass --source <spec> or set ATM_DISCOVER_SOURCES"
+        );
+    }
+    let db_path = args.directory.join("torrents.db");
+    let store = SqliteStore::open(&db_path)?;
+    let client = build_http_client()?;
+    let opts = DiscoverOptions {
+        default_top_group: args.top_group,
+        default_group: args.group,
+        dry_run: args.dry_run,
+        mirror_torrents_dir: args
+            .mirror_torrents
+            .then(|| args.directory.join("assets").join("torrents")),
+        ..DiscoverOptions::default()
+    };
+    let summary = run_discovery_pass(&client, &store, &args.sources, &opts).await?;
+    println!(
+        "Discovery pass complete: checked={}, updated={}, unchanged={}, failed={}, torrents_upserted={}, torrent_files_mirrored={}",
+        summary.sources_checked,
+        summary.sources_updated,
+        summary.sources_unchanged,
+        summary.sources_failed,
+        summary.torrents_upserted,
+        summary.torrent_files_mirrored
+    );
     Ok(())
 }
 

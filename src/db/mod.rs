@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use tracing::info;
 
-const CURRENT_SCHEMA_VERSION: i32 = 2;
+const CURRENT_SCHEMA_VERSION: i32 = 3;
 
 /// Thread-safe SQLite store with separated read/write connections, WAL mode,
 /// automatic legacy v1->v2 schema migrations, and busy_timeout protection.
@@ -159,6 +159,15 @@ fn migrate(conn: &Connection) -> Result<()> {
             avg_seeders FLOAT NOT NULL,
             sample_count INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY (btih, date)
+        );
+
+        CREATE TABLE IF NOT EXISTS discovery_state (
+            source_key TEXT PRIMARY KEY,
+            etag TEXT NOT NULL DEFAULT '',
+            digest TEXT NOT NULL DEFAULT '',
+            last_checked_at TEXT NOT NULL DEFAULT '',
+            last_ingested_at TEXT NOT NULL DEFAULT '',
+            last_count INTEGER NOT NULL DEFAULT 0
         );
         "#,
     )?;

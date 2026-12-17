@@ -766,6 +766,128 @@ impl SqliteStore {
 
         Ok(report)
     }
+
+    /// Fetch persisted ETag / digest checkpoint for a structured feed discovery source.
+    pub fn get_discovery_state(&self, source_key: &str) -> Result<Option<DiscoveryState>> {
+        self.with_read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT source_key, etag, digest, last_checked_at, last_ingested_at, last_count FROM discovery_state WHERE source_key = ?1",
+            )?;
+            let row = stmt
+                .query_row(params![source_key], |r| {
+                    Ok(DiscoveryState {
+                        source_key: r.get(0)?,
+                        etag: r.get(1)?,
+                        digest: r.get(2)?,
+                        last_checked_at: r.get(3)?,
+                        last_ingested_at: r.get(4)?,
+                        last_count: r.get(5)?,
+                    })
+                })
+                .optional()?;
+            Ok(row)
+        })
+    }
+
+    /// Persist ETag / digest state after checking or ingesting a discovery source.
+    pub fn upsert_discovery_state(
+        &self,
+        source_key: &str,
+        etag: &str,
+        digest: &str,
+        ingested: bool,
+        count: i64,
+    ) -> Result<()> {
+        let now = Timestamp::now().to_string();
+        let ingested_at = if ingested { now.as_str() } else { "" };
+        self.with_write(|conn| {
+            conn.execute(
+                r#"
+                INSERT INTO discovery_state (source_key, etag, digest, last_checked_at, last_ingested_at, last_count)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT(source_key) DO UPDATE SET
+                    etag = CASE WHEN excluded.etag != '' THEN excluded.etag ELSE discovery_state.etag END,
+                    digest = CASE WHEN excluded.digest != '' THEN excluded.digest ELSE discovery_state.digest END,
+                    last_checked_at = excluded.last_checked_at,
+                    last_ingested_at = CASE WHEN excluded.last_ingested_at != '' THEN excluded.last_ingested_at ELSE discovery_state.last_ingested_at END,
+                    last_count = CASE WHEN excluded.last_ingested_at != '' THEN excluded.last_count ELSE discovery_state.last_count END
+                "#,
+                params![source_key, etag, digest, now, ingested_at, count],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Fetch active torrents ordered by descending seeders (so BEP 9 metadata fetching hits
+    /// live, responsive peers first), optionally filtered by group name.
+    pub fn fetch_metadata_candidates(
+        &self,
+        group_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, Vec<String>)>> {
+        let group = group_filter.map(str::trim).filter(|g| !g.is_empty());
+        self.with_read(|conn| {
+            let mut out = Vec::new();
+            let mapper = |row: &Row<'_>| -> rusqlite::Result<(String, Vec<String>)> {
+                let btih: String = row.get(0)?;
+                let magnet: String = row.get(1)?;
+                let trackers_json: String = row.get(2)?;
+                let mut trackers: Vec<String> =
+                    serde_json::from_str(&trackers_json).unwrap_or_default();
+                if trackers.is_empty() {
+                    trackers = extract_trackers_from_magnet(&magnet);
+                }
+                Ok((btih, trackers))
+            };
+
+            match (group, limit > 0) {
+                (Some(g), true) => {
+                    let mut stmt = conn.prepare(
+                        "SELECT btih, magnet_link, trackers_json FROM torrents WHERE obsolete = 0 AND embargo = 0 AND group_name = ?1 ORDER BY seeders DESC, leechers DESC, btih ASC LIMIT ?2",
+                    )?;
+                    for r in stmt.query_map(params![g, limit as i64], mapper)? {
+                        out.push(r?);
+                    }
+                }
+                (Some(g), false) => {
+                    let mut stmt = conn.prepare(
+                        "SELECT btih, magnet_link, trackers_json FROM torrents WHERE obsolete = 0 AND embargo = 0 AND group_name = ?1 ORDER BY seeders DESC, leechers DESC, btih ASC",
+                    )?;
+                    for r in stmt.query_map(params![g], mapper)? {
+                        out.push(r?);
+                    }
+                }
+                (None, true) => {
+                    let mut stmt = conn.prepare(
+                        "SELECT btih, magnet_link, trackers_json FROM torrents WHERE obsolete = 0 AND embargo = 0 ORDER BY seeders DESC, leechers DESC, btih ASC LIMIT ?1",
+                    )?;
+                    for r in stmt.query_map(params![limit as i64], mapper)? {
+                        out.push(r?);
+                    }
+                }
+                (None, false) => {
+                    let mut stmt = conn.prepare(
+                        "SELECT btih, magnet_link, trackers_json FROM torrents WHERE obsolete = 0 AND embargo = 0 ORDER BY seeders DESC, leechers DESC, btih ASC",
+                    )?;
+                    for r in stmt.query_map([], mapper)? {
+                        out.push(r?);
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+}
+
+/// Persisted checkpoint for a structured feed discovery source (ETag / digest deduplication).
+#[derive(Debug, Clone, Default)]
+pub struct DiscoveryState {
+    pub source_key: String,
+    pub etag: String,
+    pub digest: String,
+    pub last_checked_at: String,
+    pub last_ingested_at: String,
+    pub last_count: i64,
 }
 
 #[cfg(test)]

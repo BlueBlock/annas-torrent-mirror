@@ -23,6 +23,10 @@ pub enum Command {
     Scrape(ScrapeArgs),
     /// Export verified .torrent files for a seeding budget into a directory (e.g. BitTorrent watch folder)
     Pack(PackArgs),
+    /// Materialize missing .torrent files directly from BitTorrent swarm peers via BEP 9 (metadata only)
+    FetchMetadata(FetchMetadataArgs),
+    /// Poll explicit structured discovery sources (Wayback CDX, GitHub, Internet Archive, federated peers)
+    Discover(DiscoverArgs),
     /// Print summary statistics for the local SQLite database
     Status(StatusArgs),
 }
@@ -89,6 +93,38 @@ pub struct ServeArgs {
     /// Raw per-scrape history retention in days before rolling up to daily averages
     #[arg(long, env = "ATM_HISTORY_RETENTION_DAYS", default_value_t = 30)]
     pub history_retention_days: i64,
+
+    /// Opt-in: materialize missing .torrent files directly from swarm peers via BEP 9 (metadata only, zero payload)
+    #[arg(
+        long = "fetch-metadata",
+        env = "ATM_FETCH_METADATA",
+        default_value_t = false
+    )]
+    pub fetch_metadata: bool,
+
+    /// Interval in minutes between background BEP 9 metadata materialization passes (0 = once on startup)
+    #[arg(long, env = "ATM_METADATA_INTERVAL_MINS", default_value_t = 60)]
+    pub metadata_interval_mins: u64,
+
+    /// Maximum missing .torrent files attempted per BEP 9 metadata pass
+    #[arg(long, env = "ATM_METADATA_BATCH", default_value_t = 50)]
+    pub metadata_batch: usize,
+
+    /// Maximum concurrent BEP 9 metadata workers
+    #[arg(long, env = "ATM_METADATA_CONCURRENCY", default_value_t = 4)]
+    pub metadata_concurrency: usize,
+
+    /// Explicit structured discovery sources (`wayback:<url>`, `github:<owner>/<repo>[@path]`, `ia:<id>`, `peer:<url>`). Repeatable or comma-separated.
+    #[arg(
+        long = "discover-source",
+        env = "ATM_DISCOVER_SOURCES",
+        value_delimiter = ','
+    )]
+    pub discover_sources: Vec<String>,
+
+    /// Interval in hours between background structured discovery passes (0 = once on startup)
+    #[arg(long, env = "ATM_DISCOVER_INTERVAL_HOURS", default_value_t = 12)]
+    pub discover_interval_hours: u64,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -185,6 +221,61 @@ pub struct PackArgs {
     pub concurrency: usize,
 
     /// Print the selected torrents and total size without writing any files
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct FetchMetadataArgs {
+    /// Directory containing torrents.db and assets/torrents
+    #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
+    pub directory: PathBuf,
+
+    /// Fallback tracker URLs used when a torrent has no trackers
+    #[arg(
+        long = "tracker",
+        env = "ATM_TRACKERS",
+        value_delimiter = ',',
+        default_values_t = vec!["udp://tracker.opentrackr.org:1337/announce".to_string()]
+    )]
+    pub fallback_trackers: Vec<String>,
+
+    /// Optional torrent group filter (e.g. libgen_rs_fic)
+    #[arg(long)]
+    pub group: Option<String>,
+
+    /// Maximum missing .torrent files to attempt in this run (0 = all)
+    #[arg(long, default_value_t = 50)]
+    pub limit: usize,
+
+    /// Maximum concurrent BEP 9 metadata workers
+    #[arg(long, default_value_t = 4)]
+    pub concurrency: usize,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DiscoverArgs {
+    /// Directory containing torrents.db
+    #[arg(short, long = "directory", env = "ATM_DIRECTORY", default_value = ".")]
+    pub directory: PathBuf,
+
+    /// Explicit discovery sources (`wayback:<url>`, `github:<owner>/<repo>[@path]`, `ia:<id>`, `peer:<url>`). Repeatable or comma-separated.
+    #[arg(long = "source", env = "ATM_DISCOVER_SOURCES", value_delimiter = ',')]
+    pub sources: Vec<String>,
+
+    /// Default group name assigned to discovered standalone .torrent files
+    #[arg(long, default_value = "discovered")]
+    pub group: String,
+
+    /// Default top-level group name assigned to discovered standalone .torrent files
+    #[arg(long, default_value = "community_discovered")]
+    pub top_group: String,
+
+    /// Save discovered standalone .torrent files into assets/torrents
+    #[arg(long = "mirror-torrents", default_value_t = true)]
+    pub mirror_torrents: bool,
+
+    /// Check sources and report updates without modifying SQLite or disk
     #[arg(long, default_value_t = false)]
     pub dry_run: bool,
 }

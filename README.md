@@ -59,6 +59,14 @@ Open `http://localhost:8080`.
 # Run a single multi-tracker scrape pass and exit
 ./annas-torrent-mirror scrape --directory ./data --limit 200
 
+# Materialize missing .torrent files directly from BitTorrent swarm peers via BEP 9 (metadata only, zero payload)
+./annas-torrent-mirror fetch-metadata --directory ./data --limit 50 --concurrency 4
+
+# Poll explicit structured discovery sources (Wayback CDX, GitHub Releases/raw, Internet Archive, federated peers)
+./annas-torrent-mirror discover --directory ./data \
+  --source "wayback:annas-archive.gl/dyn/torrents.json" \
+  --source "peer:https://mirror.example/json"
+
 # Export verified .torrent files up to a TiB budget (e.g. 0.05 = ~50 GB; omit --max-tb for no limit)
 # directly into a BitTorrent client watch folder (e.g. qBittorrent)
 ./annas-torrent-mirror pack --directory ./data --max-tb 0.05 --out ./torrents --write-magnets ./magnets.txt
@@ -95,6 +103,12 @@ Mount your data directory to `/data` and configure feeds, trackers, and interval
 | `--scrape-interval-mins` | `ATM_SCRAPE_INTERVAL_MINS` | `30` | Background tracker scrape interval (`0` = disabled) |
 | `--scrape-concurrency` | `ATM_SCRAPE_CONCURRENCY` | `8` | Max concurrent tracker scrape workers |
 | `--history-retention-days` | `ATM_HISTORY_RETENTION_DAYS` | `30` | Days of raw per-scrape rows kept before daily rollup |
+| `--fetch-metadata` | `ATM_FETCH_METADATA` | `false` | Opt-in: materialize missing `.torrent` files via BEP 9 (`ut_metadata`, zero payload) and enable local `.torrent`/`.zip` hosting |
+| `--metadata-interval-mins` | `ATM_METADATA_INTERVAL_MINS` | `60` | Interval between background BEP 9 metadata passes (`0` = once on startup) |
+| `--metadata-batch` | `ATM_METADATA_BATCH` | `50` | Max missing `.torrent` files attempted per BEP 9 pass |
+| `--metadata-concurrency` | `ATM_METADATA_CONCURRENCY` | `4` | Max concurrent BEP 9 metadata workers |
+| `--discover-source` | `ATM_DISCOVER_SOURCES` | *(empty)* | Opt-in structured discovery sources (`wayback:...`, `github:owner/repo[@path]`, `ia:id`, `peer:https://...`) |
+| `--discover-interval-hours` | `ATM_DISCOVER_INTERVAL_HOURS` | `12` | Interval between background discovery passes (`0` = once on startup) |
 
 ## HTTP Endpoints
 

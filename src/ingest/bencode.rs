@@ -199,6 +199,66 @@ pub fn decode(data: &[u8]) -> Result<BValue<'_>, BencodeError> {
     parser.parse_value(0, false)
 }
 
+/// Parse one bencoded value from the beginning of `data` and return `(value, bytes_consumed)`.
+/// Used by BEP 9 (`ut_metadata`) where a bencoded dictionary precedes raw piece bytes.
+pub fn decode_prefix(data: &[u8]) -> Result<(BValue<'_>, usize), BencodeError> {
+    let mut parser = Parser::new(data);
+    let val = parser.parse_value(0, false)?;
+    Ok((val, parser.pos))
+}
+
+fn push_bencode_bytes(buf: &mut Vec<u8>, bytes: &[u8]) {
+    buf.extend_from_slice(bytes.len().to_string().as_bytes());
+    buf.push(b':');
+    buf.extend_from_slice(bytes);
+}
+
+/// Wrap raw bencoded `info` dictionary bytes into a canonical BEP 3 `.torrent` file,
+/// preserving `info_bytes` verbatim so its SHA-1 infohash (`btih`) stays exact.
+pub fn encode_torrent_from_info(
+    info_bytes: &[u8],
+    trackers: &[String],
+) -> Result<Vec<u8>, BencodeError> {
+    let (val, consumed) = decode_prefix(info_bytes)?;
+    if consumed != info_bytes.len() || val.as_dict().is_none() {
+        return Err(BencodeError::MissingField("info"));
+    }
+
+    let clean_trackers: Vec<&str> = trackers
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|t| {
+            t.starts_with("udp://") || t.starts_with("http://") || t.starts_with("https://")
+        })
+        .collect();
+
+    // Canonical BEP 3 root dictionary keys in lexicographic order:
+    // "announce", "announce-list", "created by", "info"
+    let mut out = Vec::with_capacity(info_bytes.len() + 256);
+    out.push(b'd');
+    if let Some(first) = clean_trackers.first() {
+        push_bencode_bytes(&mut out, b"announce");
+        push_bencode_bytes(&mut out, first.as_bytes());
+    }
+    if clean_trackers.len() > 1 {
+        push_bencode_bytes(&mut out, b"announce-list");
+        out.push(b'l');
+        for tr in &clean_trackers {
+            out.push(b'l');
+            push_bencode_bytes(&mut out, tr.as_bytes());
+            out.push(b'e');
+        }
+        out.push(b'e');
+    }
+    push_bencode_bytes(&mut out, b"created by");
+    push_bencode_bytes(&mut out, b"AnnasTorrentMirror");
+    push_bencode_bytes(&mut out, b"info");
+    out.extend_from_slice(info_bytes);
+    out.push(b'e');
+    Ok(out)
+}
+
 /// Compute the lowercase 40-char SHA-1 BEP 3 infohash (`btih`) of raw `.torrent` bytes.
 pub fn compute_infohash(bytes: &[u8]) -> Result<String, BencodeError> {
     let mut parser = Parser::new(bytes);

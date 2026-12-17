@@ -662,3 +662,298 @@ async fn pack_cli_exports_verified_local_and_remote_torrents_and_magnets() {
     assert_eq!(s2.downloaded, 0);
     assert_eq!(s2.missing_or_failed, 1);
 }
+
+#[tokio::test]
+async fn structured_discovery_deduplicates_wayback_github_ia_and_peer() {
+    use annas_torrent_mirror::discover::{DiscoverOptions, DiscoveryEndpoints, run_discovery_pass};
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(&tmp.path().join("torrents.db")).unwrap();
+    let mirror_dir = tmp.path().join("assets").join("torrents");
+    let client = build_http_client().unwrap();
+
+    let ia_torrent: &'static [u8] = b"d8:announce42:udp://tracker.opentrackr.org:1337/announce4:infod6:lengthi8192e4:name11:ia_book.pdf12:piece lengthi16384e6:pieces20:01234567890123456789ee";
+
+    // Bind first so handlers know the mock server's own address.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let base_gh = base.clone();
+
+    let mock_router = Router::new()
+        // Wayback CDX: newest timestamp redirects (302), older timestamp is direct 200.
+        .route(
+            "/cdx/search/cdx",
+            get(|| async {
+                r#"[
+                    ["urlkey","timestamp","original","mimetype","statuscode","digest","length"],
+                    ["gl,aa)/dyn/torrents.json","20261017010206","https://annas-archive.gl/dyn/torrents.json","text/json","200","DIGEST_OCT","100"],
+                    ["gl,aa)/dyn/torrents.json","20261210013814","https://annas-archive.gl/dyn/torrents.json","text/json","200","DIGEST_DEC","100"]
+                ]"#
+            }),
+        )
+        .route(
+            "/web/20261210013814id_/https://annas-archive.gl/dyn/torrents.json",
+            axum::routing::head(|| async { StatusCode::FOUND }),
+        )
+        .route(
+            "/web/20261017010206id_/https://annas-archive.gl/dyn/torrents.json",
+            axum::routing::get(|| async {
+                r#"[{"btih":"1111111111111111111111111111111111111111","display_name":"from_wayback.torrent","group_name":"aa_wb","top_level_group_name":"managed","data_size":1024,"seeders":5}]"#
+            })
+            .head(|| async { StatusCode::OK }),
+        )
+        // GitHub Release latest API + asset download
+        .route(
+            "/repos/community/catalog/releases/latest",
+            get(move |headers: HeaderMap| {
+                let b = base_gh.clone();
+                async move {
+                    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some("\"gh-v1\"") {
+                        return (StatusCode::NOT_MODIFIED, HeaderMap::new(), String::new());
+                    }
+                    let mut h = HeaderMap::new();
+                    h.insert(header::ETAG, HeaderValue::from_static("\"gh-v1\""));
+                    let body = format!(
+                        r#"{{"tag_name":"v1.0","assets":[{{"name":"torrents.json","browser_download_url":"{b}/gh-asset/torrents.json","size":200}}]}}"#
+                    );
+                    (StatusCode::OK, h, body)
+                }
+            }),
+        )
+        .route(
+            "/gh-asset/torrents.json",
+            get(|| async {
+                r#"[{"btih":"2222222222222222222222222222222222222222","display_name":"from_github.torrent","group_name":"aa_gh","top_level_group_name":"community","data_size":2048,"seeders":3}]"#
+            }),
+        )
+        // Internet Archive item metadata + .torrent download
+        .route(
+            "/metadata/aa-item-2026",
+            get(|| async {
+                r#"{"item_last_updated":1766000000,"files":[{"name":"ia_book.torrent","size":"200"}]}"#
+            }),
+        )
+        .route(
+            "/download/aa-item-2026/ia_book.torrent",
+            get(move || async move { ia_torrent }),
+        )
+        // Federated peer /json with ETag
+        .route(
+            "/peer/json",
+            get(|headers: HeaderMap| async move {
+                if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some("\"peer-v1\"") {
+                    return (StatusCode::NOT_MODIFIED, HeaderMap::new(), String::new());
+                }
+                let mut h = HeaderMap::new();
+                h.insert(header::ETAG, HeaderValue::from_static("\"peer-v1\""));
+                let body = r#"[{"btih":"3333333333333333333333333333333333333333","display_name":"from_peer.torrent","group_name":"aa_peer","top_level_group_name":"federated","data_size":4096,"seeders":9}]"#.to_string();
+                (StatusCode::OK, h, body)
+            }),
+        );
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let sources = vec![
+        "wayback:annas-archive.gl/dyn/torrents.json".to_string(),
+        "github:community/catalog".to_string(),
+        "ia:aa-item-2026".to_string(),
+        format!("peer:{base}/peer/json"),
+    ];
+    let opts = DiscoverOptions {
+        default_top_group: "community_discovered".into(),
+        default_group: "discovered".into(),
+        dry_run: false,
+        mirror_torrents_dir: Some(mirror_dir.clone()),
+        endpoints: DiscoveryEndpoints {
+            wayback_base: base.clone(),
+            github_api_base: base.clone(),
+            github_raw_base: base.clone(),
+            ia_base: base.clone(),
+        },
+    };
+
+    // Pass 1: all 4 sources ingest cleanly.
+    let s1 = run_discovery_pass(&client, &store, &sources, &opts)
+        .await
+        .unwrap();
+    assert_eq!(s1.sources_checked, 4);
+    assert_eq!(s1.sources_updated, 4);
+    assert_eq!(s1.sources_failed, 0);
+    assert_eq!(s1.torrents_upserted, 4);
+    assert_eq!(s1.torrent_files_mirrored, 1);
+
+    let summary = store.fetch_catalog_summary().unwrap();
+    assert_eq!(summary.total_torrents, 4);
+
+    // Pass 2: all 4 sources short-circuit via persisted digests/ETags.
+    let s2 = run_discovery_pass(&client, &store, &sources, &opts)
+        .await
+        .unwrap();
+    assert_eq!(s2.sources_checked, 4);
+    assert_eq!(s2.sources_unchanged, 4);
+    assert_eq!(s2.sources_updated, 0);
+    assert_eq!(s2.torrents_upserted, 0);
+}
+
+#[tokio::test]
+async fn bep9_metadata_materializer_fetches_verifies_and_caches_torrent() {
+    use annas_torrent_mirror::ingest::bencode::{compute_infohash, decode};
+    use annas_torrent_mirror::metadata::{MetadataFetchOptions, fetch_missing_metadata};
+    use annas_torrent_mirror::models::Torrent;
+    use sha1::{Digest, Sha1};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UdpSocket;
+
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(&tmp.path().join("torrents.db")).unwrap();
+    let mirror_dir = tmp.path().join("assets").join("torrents");
+    let client = build_http_client().unwrap();
+
+    let info_bytes = b"d6:lengthi65536e4:name13:bep9_book.pdf12:piece lengthi16384e6:pieces20:01234567890123456789e".to_vec();
+    let mut hasher = Sha1::new();
+    hasher.update(&info_bytes);
+    let btih = hex::encode(hasher.finalize());
+
+    // 1. Spawn mock BEP 9 TCP peer serving `info_bytes`.
+    let peer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = peer_listener.local_addr().unwrap();
+    let peer_info = info_bytes.clone();
+    tokio::spawn(async move {
+        let (mut sock, _) = peer_listener.accept().await.unwrap();
+        let mut hs = [0u8; 68];
+        sock.read_exact(&mut hs).await.unwrap();
+        let mut reply_hs = [0u8; 68];
+        reply_hs[0] = 19;
+        reply_hs[1..20].copy_from_slice(b"BitTorrent protocol");
+        reply_hs[25] = 0x10;
+        reply_hs[28..48].copy_from_slice(&hs[28..48]);
+        reply_hs[48..68].copy_from_slice(b"-MK0001-999999999999");
+        sock.write_all(&reply_hs).await.unwrap();
+
+        // Read client BEP 10 handshake
+        let mut lbuf = [0u8; 4];
+        sock.read_exact(&mut lbuf).await.unwrap();
+        let mut body = vec![0u8; u32::from_be_bytes(lbuf) as usize];
+        sock.read_exact(&mut body).await.unwrap();
+
+        // Send peer BEP 10 handshake
+        let ext_hs = format!(
+            "d1:md11:ut_metadatai5ee13:metadata_sizei{}ee",
+            peer_info.len()
+        );
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&((2 + ext_hs.len()) as u32).to_be_bytes());
+        frame.push(20);
+        frame.push(0);
+        frame.extend_from_slice(ext_hs.as_bytes());
+        sock.write_all(&frame).await.unwrap();
+
+        // Read metadata piece 0 request & reply with data
+        sock.read_exact(&mut lbuf).await.unwrap();
+        let mut req_body = vec![0u8; u32::from_be_bytes(lbuf) as usize];
+        sock.read_exact(&mut req_body).await.unwrap();
+        let req_val = decode(&req_body[2..]).unwrap();
+        assert_eq!(
+            req_val
+                .as_dict()
+                .unwrap()
+                .get(b"piece".as_slice())
+                .unwrap()
+                .as_int(),
+            Some(0)
+        );
+
+        let mut payload = format!(
+            "d8:msg_typei1e5:piecei0e10:total_sizei{}ee",
+            peer_info.len()
+        )
+        .into_bytes();
+        payload.extend_from_slice(&peer_info);
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&((2 + payload.len()) as u32).to_be_bytes());
+        resp.push(20);
+        resp.push(1);
+        resp.extend_from_slice(&payload);
+        sock.write_all(&resp).await.unwrap();
+    });
+
+    // 2. Spawn mock BEP 15 UDP tracker pointing to our mock TCP peer.
+    let udp_server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let tracker_addr = udp_server.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        let (_, from) = udp_server.recv_from(&mut buf).await.unwrap();
+        let mut c_resp = [0u8; 16];
+        c_resp[0..4].copy_from_slice(&0u32.to_be_bytes());
+        c_resp[4..8].copy_from_slice(&buf[12..16]);
+        c_resp[8..16].copy_from_slice(&0x5566_7788_1122_3344u64.to_be_bytes());
+        udp_server.send_to(&c_resp, from).await.unwrap();
+
+        let (_, from) = udp_server.recv_from(&mut buf).await.unwrap();
+        let mut a_resp = Vec::new();
+        a_resp.extend_from_slice(&1u32.to_be_bytes());
+        a_resp.extend_from_slice(&buf[12..16]);
+        a_resp.extend_from_slice(&1800u32.to_be_bytes());
+        a_resp.extend_from_slice(&0u32.to_be_bytes());
+        a_resp.extend_from_slice(&3u32.to_be_bytes());
+        a_resp.extend_from_slice(&[127, 0, 0, 1]);
+        a_resp.extend_from_slice(&peer_addr.port().to_be_bytes());
+        udp_server.send_to(&a_resp, from).await.unwrap();
+    });
+
+    let tracker_url = format!("udp://{tracker_addr}/announce");
+    store
+        .upsert_torrents(&[Torrent {
+            url: String::new(),
+            top_level_group_name: "managed".into(),
+            group_name: "aa_books".into(),
+            display_name: "bep9_book.pdf.torrent".into(),
+            added_to_torrents_list_at: "2026-12-17".into(),
+            is_metadata: false,
+            btih: btih.clone(),
+            magnet_link: format!("magnet:?xt=urn:btih:{btih}&tr={tracker_url}"),
+            torrent_size: 0,
+            num_files: 1,
+            data_size: 65536,
+            aa_currently_seeding: false,
+            obsolete: false,
+            embargo: false,
+            seeders: 3,
+            leechers: 0,
+            completed: 10,
+            stats_scraped_at: String::new(),
+            partially_broken: false,
+            source: "test".into(),
+            trackers: vec![tracker_url],
+        }])
+        .unwrap();
+
+    let opts = MetadataFetchOptions {
+        limit: 10,
+        concurrency: 2,
+        group: None,
+        fallback_trackers: vec![],
+    };
+
+    // Pass 1 materializes and verifies the .torrent file.
+    let s1 = fetch_missing_metadata(&store, &client, &mirror_dir, &opts)
+        .await
+        .unwrap();
+    assert_eq!(s1.candidates, 1);
+    assert_eq!(s1.fetched, 1);
+    assert_eq!(s1.failed, 0);
+
+    let saved = std::fs::read(mirror_dir.join(format!("{btih}.torrent"))).unwrap();
+    assert_eq!(compute_infohash(&saved).unwrap(), btih);
+
+    // Pass 2 skips the already-materialized file.
+    let s2 = fetch_missing_metadata(&store, &client, &mirror_dir, &opts)
+        .await
+        .unwrap();
+    assert_eq!(s2.candidates, 0);
+    assert_eq!(s2.skipped_existing, 1);
+}
