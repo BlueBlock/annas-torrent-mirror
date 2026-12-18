@@ -11,7 +11,7 @@ Clean-room Rust rewrite of `AnnasTorrentMirror` (originally inspired by `teamcol
 - `src/db/mod.rs` — `SqliteStore` wrapping separated read/write `rusqlite` connections (WAL mode, 5s `busy_timeout`, automatic idempotent v1→v3 schema migrations including `discovery_state`).
 - `src/db/queries.rs` — Batched stats-preserving upserts (`ON CONFLICT(btih) DO UPDATE`), scrape result recording, daily TB aggregation, history rollup/pruning (`daily_torrent_history`), discovery state checkpoints, metadata candidate queries, deterministic catalog queries, seeding list packing, and legacy SQLite DB import.
 - `src/discover/mod.rs` — Opt-in structured feed discovery worker supporting Wayback Machine CDX snapshots, GitHub Releases / raw manifests, Internet Archive item metadata, and federated `/json` peers with ETag/digest deduplication.
-- `src/metadata/` — Pure-Rust BEP 15/HTTP peer discovery (`peers.rs`), BEP 10/BEP 9 `ut_metadata` metadata-only fetcher (`bep9.rs`), and SHA-1-verified atomic `.torrent` materializer (`mod.rs`).
+- `src/metadata/` — Pure-Rust BEP 15/HTTP peer discovery (`peers.rs`), bounded iterative BEP 5 DHT `get_peers` fallback (`dht.rs`), BEP 10/BEP 9 `ut_metadata` metadata-only fetcher (`bep9.rs`), and SHA-1-verified atomic `.torrent` materializer (`mod.rs`).
 - `src/ingest/bencode.rs` — Bounds-checked, stack-limited pure-Rust bencode parser & BEP 3 SHA-1 `btih` infohash calculator for `.torrent` files.
 - `src/ingest/json_feed.rs` — Forgiving `torrents.json` parser (raw array or `{ "torrents": [...] }`).
 - `src/ingest/mod.rs` — Multi-source orchestrator for local/HTTP JSON feeds (including `|`-separated mirror failover), recursive `.torrent` directories, and SHA-1-verified atomic `.torrent` mirroring.
@@ -23,7 +23,8 @@ Clean-room Rust rewrite of `AnnasTorrentMirror` (originally inspired by `teamcol
 - `src/web/export.rs` — Properly escaped XML, TXT, `<script>`-safe JSON serializers, and pure-Rust stored ZIP bundle builder.
 - `templates/` — Compile-time checked Askama HTML templates (`base.html`, `index.html`, `full_list.html`, `stats.html`).
 - `assets/` — Embedded offline assets (`favicon.ico`, `css/style.css`, `js/ui.js`, vendored `js/chart.umd.js`).
-- `tests/` — End-to-end HTTP, ingestion, and legacy DB migration integration tests.
+- `tests/` — End-to-end HTTP, ingestion, BEP 9/DHT, observability, and legacy DB migration integration tests.
+- `fuzz/` — Standalone `cargo-fuzz` (`libfuzzer-sys`) targets for bencode, `torrents.json`, and tracker/DHT packet parsers.
 
 ## Engineering Invariants
 

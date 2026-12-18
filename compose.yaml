@@ -27,6 +27,9 @@ services:
       ATM_FETCH_METADATA: "false"
       ATM_METADATA_INTERVAL_MINS: "60"
       ATM_METADATA_BATCH: "50"
+      # Set ATM_NO_DHT="true" to disable BEP 5 DHT peer fallback during metadata fetching:
+      # ATM_NO_DHT: "false"
+      # ATM_DHT_BOOTSTRAP: "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881"
       # Opt-in structured feed discovery (wayback:..., github:owner/repo[@path], ia:id, peer:https://...):
       # ATM_DISCOVER_SOURCES: "wayback:annas-archive.gl/dyn/torrents.json"
       ATM_DISCOVER_INTERVAL_HOURS: "12"

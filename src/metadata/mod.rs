@@ -1,6 +1,8 @@
 pub mod bep9;
+pub mod dht;
 pub mod peers;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -20,6 +22,8 @@ pub struct MetadataFetchOptions {
     pub concurrency: usize,
     pub group: Option<String>,
     pub fallback_trackers: Vec<String>,
+    pub dht_enabled: bool,
+    pub dht_bootstrap: Vec<String>,
 }
 
 impl Default for MetadataFetchOptions {
@@ -29,6 +33,11 @@ impl Default for MetadataFetchOptions {
             concurrency: 4,
             group: None,
             fallback_trackers: Vec::new(),
+            dht_enabled: true,
+            dht_bootstrap: dht::DEFAULT_DHT_BOOTSTRAP_NODES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
         }
     }
 }
@@ -42,7 +51,7 @@ pub struct MetadataFetchSummary {
 }
 
 fn build_peer_id() -> [u8; 20] {
-    let mut id = *b"-AM0200-000000000000";
+    let mut id = *b"-AM0300-000000000000";
     let nanos = Timestamp::now().as_nanosecond() as u64;
     let hex_tail = format!("{nanos:012x}");
     let tail_bytes = hex_tail.as_bytes();
@@ -117,15 +126,21 @@ pub async fn fetch_missing_metadata(
 
     let sem = Arc::new(Semaphore::new(opts.concurrency.clamp(1, 16)));
     let peer_id = build_peer_id();
+    let dht_bootstrap: Arc<Vec<String>> = Arc::new(if opts.dht_enabled {
+        opts.dht_bootstrap.clone()
+    } else {
+        Vec::new()
+    });
     let mut tasks = JoinSet::new();
 
     for (btih, trackers) in missing {
         let permit = sem.clone().acquire_owned().await?;
         let client = http_client.clone();
         let dir = torrents_dir.to_path_buf();
+        let bootstrap = Arc::clone(&dht_bootstrap);
         tasks.spawn(async move {
             let _permit = permit;
-            let res = materialize_one(&client, &dir, &btih, &trackers, peer_id).await;
+            let res = materialize_one(&client, &dir, &btih, &trackers, peer_id, &bootstrap).await;
             (btih, res)
         });
     }
@@ -163,15 +178,33 @@ async fn materialize_one(
     btih: &str,
     trackers: &[String],
     peer_id: [u8; 20],
+    dht_bootstrap: &[String],
 ) -> Result<usize> {
     let raw_hash = hex::decode(btih).context("decoding BTIH hex")?;
     let info_hash: [u8; 20] = raw_hash
         .try_into()
         .map_err(|_| anyhow::anyhow!("BTIH must be 20 bytes"))?;
 
-    let peers = peers::discover_peers(http_client, info_hash, trackers, peer_id, 24).await;
+    let mut peers = peers::discover_peers(http_client, info_hash, trackers, peer_id, 24).await;
+    if peers.len() < 4 && !dht_bootstrap.is_empty() {
+        let dht_peers = dht::find_peers(info_hash, peer_id, dht_bootstrap, 24).await;
+        if !dht_peers.is_empty() {
+            debug!(
+                btih = %btih,
+                tracker_peers = peers.len(),
+                dht_peers = dht_peers.len(),
+                "supplemented peer discovery via BEP 5 DHT"
+            );
+            let mut seen: HashSet<_> = peers.iter().copied().collect();
+            for p in dht_peers {
+                if seen.insert(p) {
+                    peers.push(p);
+                }
+            }
+        }
+    }
     if peers.is_empty() {
-        anyhow::bail!("no responsive peers returned by trackers");
+        anyhow::bail!("no responsive peers returned by trackers or DHT");
     }
 
     let mut info_bytes: Option<Vec<u8>> = None;

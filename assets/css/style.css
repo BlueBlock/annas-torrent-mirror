@@ -660,6 +660,60 @@ html[data-theme="archive"] .ledger-value {
   color: var(--text-secondary);
 }
 
+.coverage-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  padding: 9px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.coverage-item,
+.discovery-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.coverage-label {
+  color: var(--text-muted);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.68rem;
+}
+
+.coverage-value {
+  color: var(--text);
+  font-size: 0.78rem;
+}
+
+.discovery-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-elevated);
+  color: var(--text);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discovery-meta {
+  color: var(--text-muted);
+}
+
 .health-bar-label {
   font-weight: 500;
   white-space: nowrap;

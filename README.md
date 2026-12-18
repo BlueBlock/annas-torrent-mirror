@@ -107,6 +107,8 @@ Mount your data directory to `/data` and configure feeds, trackers, and interval
 | `--metadata-interval-mins` | `ATM_METADATA_INTERVAL_MINS` | `60` | Interval between background BEP 9 metadata passes (`0` = once on startup) |
 | `--metadata-batch` | `ATM_METADATA_BATCH` | `50` | Max missing `.torrent` files attempted per BEP 9 pass |
 | `--metadata-concurrency` | `ATM_METADATA_CONCURRENCY` | `4` | Max concurrent BEP 9 metadata workers |
+| `--no-dht` | `ATM_NO_DHT` | `false` | Disable BEP 5 DHT peer discovery fallback during metadata fetching |
+| `--dht-bootstrap` | `ATM_DHT_BOOTSTRAP` | `router.bittorrent.com:6881,...` | Repeatable / comma-separated BEP 5 DHT bootstrap nodes (`host:port`) |
 | `--discover-source` | `ATM_DISCOVER_SOURCES` | *(empty)* | Opt-in structured discovery sources (`wayback:...`, `github:owner/repo[@path]`, `ia:id`, `peer:https://...`) |
 | `--discover-interval-hours` | `ATM_DISCOVER_INTERVAL_HOURS` | `12` | Interval between background discovery passes (`0` = once on startup) |
 
@@ -117,7 +119,7 @@ Mount your data directory to `/data` and configure feeds, trackers, and interval
 - `GET /stats/{btih}` — Detailed torrent metadata, tracker list, and daily seeder history chart
 - `GET /seeder-stats` — Daily TB totals by seeder health bucket (JSON)
 - `GET /json` — Full catalog export in `torrents.json` schema (enables mirror-to-mirror federation)
-- `GET /api/stats` — Summary catalog statistics (JSON)
+- `GET /api/stats` — Summary catalog statistics, local `.torrent` mirror coverage, and discovery checkpoints (JSON)
 - `GET /healthz` — Service & database health check
 - `POST /generate-torrent-list` — Prioritized seeding list (`maxTB` optional/blank for no limit, `listType=magnet|torrent|both`, `format=json|xml|txt|zip`, optional `group`, `includeZeroSeeders`)
 - `GET /dyn/generate_torrents` — Drop-in GET seeding list (`?max_tb=0.05&format=json|xml|txt|zip`, blank `max_tb` for no limit) returning `url`, sanitized `display_name`, and `torrent_size` for companion downloaders and `curl`

@@ -1,0 +1,35 @@
+[package]
+name = "annas-torrent-mirror-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.annas-torrent-mirror]
+path = ".."
+
+[[bin]]
+name = "bencode_decode"
+path = "fuzz_targets/bencode_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "json_feed"
+path = "fuzz_targets/json_feed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "peer_and_dht_parse"
+path = "fuzz_targets/peer_and_dht_parse.rs"
+test = false
+doc = false
+bench = false

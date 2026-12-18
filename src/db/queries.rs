@@ -818,6 +818,30 @@ impl SqliteStore {
         })
     }
 
+    /// Fetch all persisted discovery checkpoints ordered by most recently checked first.
+    pub fn fetch_discovery_states(&self) -> Result<Vec<DiscoveryState>> {
+        self.with_read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT source_key, etag, digest, last_checked_at, last_ingested_at, last_count FROM discovery_state ORDER BY last_checked_at DESC, source_key ASC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(DiscoveryState {
+                    source_key: r.get(0)?,
+                    etag: r.get(1)?,
+                    digest: r.get(2)?,
+                    last_checked_at: r.get(3)?,
+                    last_ingested_at: r.get(4)?,
+                    last_count: r.get(5)?,
+                })
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+    }
+
     /// Fetch active torrents ordered by descending seeders (so BEP 9 metadata fetching hits
     /// live, responsive peers first), optionally filtered by group name.
     pub fn fetch_metadata_candidates(
@@ -880,7 +904,7 @@ impl SqliteStore {
 }
 
 /// Persisted checkpoint for a structured feed discovery source (ETag / digest deduplication).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct DiscoveryState {
     pub source_key: String,
     pub etag: String,
