@@ -1,5 +1,8 @@
 # Rust build outputs
 /target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
 **/*.rs.bk
 
 # Runtime database & downloaded torrent mirror files

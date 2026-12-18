@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use askama::Template;
@@ -9,14 +10,58 @@ use axum::response::{Html, IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tracing::error;
 
+use crate::db::queries::DiscoveryState;
 use crate::models::{
     CatalogSummary, GeneratedTorrentEntry, GroupData, TorrentView, extract_trackers_from_magnet,
-    format_data_size, normalize_btih, sanitize_torrent_filename, unique_torrent_filename,
+    format_data_size, format_time_since, normalize_btih, sanitize_torrent_filename,
+    unique_torrent_filename,
 };
 use crate::web::export::{build_stored_zip, safe_json_for_script, to_txt, to_xml};
 use crate::web::{AppState, EmbeddedAssets};
 
 const PREVIEW_LIMIT: usize = 20;
+
+struct DiscoverySourceView {
+    source_key: String,
+    last_checked_ago: String,
+    last_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct ApiStatsResponse {
+    #[serde(flatten)]
+    summary: CatalogSummary,
+    mirrored_torrent_files: usize,
+    metadata_coverage_pct: f64,
+    mirror_torrents_enabled: bool,
+    discovery_sources: Vec<DiscoveryState>,
+}
+
+fn count_mirrored_torrent_files(dir: &FsPath) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let path = entry.path();
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|s| s.strip_suffix(".torrent"))
+                    .and_then(normalize_btih)
+                    .is_some()
+        })
+        .count()
+}
+
+fn metadata_coverage_pct(mirrored: usize, active_torrents: i64) -> f64 {
+    if active_torrents <= 0 {
+        return 0.0;
+    }
+    ((mirrored as f64 / active_torrents as f64) * 100.0).clamp(0.0, 100.0)
+}
 
 #[derive(Template)]
 #[template(path = "index.html")]
@@ -28,6 +73,9 @@ struct IndexTemplate {
     healthy_pct: f64,
     low_only_pct: f64,
     zero_pct: f64,
+    mirrored_torrent_files: usize,
+    metadata_coverage_pct_label: String,
+    discovery_sources: Vec<DiscoverySourceView>,
     last_scraped_label: String,
     groups: Vec<GroupData>,
     preview_limit: usize,
@@ -158,17 +206,20 @@ pub async fn handle_index(
     Query(params): Query<SearchParams>,
 ) -> Response {
     let store = state.store.clone();
+    let torrents_dir = state.torrents_dir.clone();
     let search = params.q.clone();
 
     let loaded = tokio::task::spawn_blocking(move || {
         let summary = store.fetch_catalog_summary()?;
         let groups = store.fetch_grouped_torrents(PREVIEW_LIMIT, Some(&search))?;
-        Ok::<_, anyhow::Error>((summary, groups))
+        let discovery_sources = store.fetch_discovery_states().unwrap_or_default();
+        let mirrored_torrent_files = count_mirrored_torrent_files(&torrents_dir);
+        Ok::<_, anyhow::Error>((summary, groups, discovery_sources, mirrored_torrent_files))
     })
     .await;
 
     match loaded {
-        Ok(Ok((summary, groups))) => {
+        Ok(Ok((summary, groups, discovery_states, mirrored_torrent_files))) => {
             let total_size_formatted = format_data_size(summary.total_data_bytes);
             let active = summary.active_torrents.max(0);
             let zero = summary.zero_seeder_torrents.clamp(0, active);
@@ -185,6 +236,15 @@ pub async fn handle_index(
             } else {
                 (0.0, 0.0, 0.0)
             };
+            let coverage_pct = metadata_coverage_pct(mirrored_torrent_files, active);
+            let discovery_sources = discovery_states
+                .into_iter()
+                .map(|d| DiscoverySourceView {
+                    source_key: d.source_key,
+                    last_checked_ago: format_time_since(&d.last_checked_at),
+                    last_count: d.last_count,
+                })
+                .collect();
             let last_scraped_label = summary
                 .last_scraped_at
                 .as_deref()
@@ -200,6 +260,9 @@ pub async fn handle_index(
                 healthy_pct,
                 low_only_pct,
                 zero_pct,
+                mirrored_torrent_files,
+                metadata_coverage_pct_label: format!("{coverage_pct:.1}"),
+                discovery_sources,
                 last_scraped_label,
                 groups,
                 preview_limit: PREVIEW_LIMIT,
@@ -300,8 +363,24 @@ pub async fn handle_json_catalog(State(state): State<Arc<AppState>>) -> Response
 
 pub async fn handle_api_summary(State(state): State<Arc<AppState>>) -> Response {
     let store = state.store.clone();
-    match tokio::task::spawn_blocking(move || store.fetch_catalog_summary()).await {
-        Ok(Ok(summary)) => Json(summary).into_response(),
+    let torrents_dir = state.torrents_dir.clone();
+    let mirror_torrents_enabled = state.mirror_torrents;
+    match tokio::task::spawn_blocking(move || {
+        let summary = store.fetch_catalog_summary()?;
+        let discovery_sources = store.fetch_discovery_states().unwrap_or_default();
+        let mirrored_torrent_files = count_mirrored_torrent_files(&torrents_dir);
+        let coverage = metadata_coverage_pct(mirrored_torrent_files, summary.active_torrents);
+        Ok::<_, anyhow::Error>(ApiStatsResponse {
+            summary,
+            mirrored_torrent_files,
+            metadata_coverage_pct: coverage,
+            mirror_torrents_enabled,
+            discovery_sources,
+        })
+    })
+    .await
+    {
+        Ok(Ok(payload)) => Json(payload).into_response(),
         Ok(Err(e)) => internal_error("fetching catalog summary", e),
         Err(e) => internal_error("joining summary task", e.into()),
     }

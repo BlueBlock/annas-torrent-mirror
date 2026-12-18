@@ -185,6 +185,8 @@ async fn run_serve(args: ServeArgs) -> Result<()> {
             concurrency: args.metadata_concurrency,
             group: None,
             fallback_trackers: args.fallback_trackers.clone(),
+            dht_enabled: !args.no_dht,
+            dht_bootstrap: args.dht_bootstrap.clone(),
         };
         let mut rx = shutdown_rx.clone();
         tokio::spawn(async move {
@@ -416,6 +418,8 @@ async fn run_fetch_metadata(args: FetchMetadataArgs) -> Result<()> {
         concurrency: args.concurrency,
         group: args.group,
         fallback_trackers: args.fallback_trackers,
+        dht_enabled: !args.no_dht,
+        dht_bootstrap: args.dht_bootstrap,
     };
     let summary = fetch_missing_metadata(&store, &client, &torrents_dir, &opts).await?;
     println!(

@@ -937,6 +937,8 @@ async fn bep9_metadata_materializer_fetches_verifies_and_caches_torrent() {
         concurrency: 2,
         group: None,
         fallback_trackers: vec![],
+        dht_enabled: false,
+        dht_bootstrap: vec![],
     };
 
     // Pass 1 materializes and verifies the .torrent file.
@@ -956,4 +958,136 @@ async fn bep9_metadata_materializer_fetches_verifies_and_caches_torrent() {
         .unwrap();
     assert_eq!(s2.candidates, 0);
     assert_eq!(s2.skipped_existing, 1);
+}
+
+#[tokio::test]
+async fn api_stats_and_index_expose_mirror_coverage_and_discovery_state() {
+    use annas_torrent_mirror::models::Torrent;
+
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("torrents.db");
+    let torrents_dir = tmp.path().join("assets").join("torrents");
+    std::fs::create_dir_all(&torrents_dir).unwrap();
+
+    let store = SqliteStore::open(&db_path).unwrap();
+    let btih_a = "1111111111111111111111111111111111111111";
+    let btih_b = "2222222222222222222222222222222222222222";
+    for (btih, name) in [(btih_a, "a.torrent"), (btih_b, "b.torrent")] {
+        store
+            .upsert_torrents(&[Torrent {
+                url: String::new(),
+                top_level_group_name: "external".into(),
+                group_name: "aa_books".into(),
+                display_name: name.into(),
+                added_to_torrents_list_at: "2026-12-18".into(),
+                is_metadata: false,
+                btih: btih.into(),
+                magnet_link: format!("magnet:?xt=urn:btih:{btih}"),
+                torrent_size: 256,
+                num_files: 1,
+                data_size: 1024,
+                aa_currently_seeding: false,
+                obsolete: false,
+                embargo: false,
+                seeders: 5,
+                leechers: 1,
+                completed: 10,
+                stats_scraped_at: String::new(),
+                partially_broken: false,
+                source: "test".into(),
+                trackers: vec![],
+            }])
+            .unwrap();
+    }
+    // Materialize one valid BTIH .torrent file and one non-BTIH decoy file (should be ignored).
+    std::fs::write(torrents_dir.join(format!("{btih_a}.torrent")), b"dummy").unwrap();
+    std::fs::write(torrents_dir.join("not-a-btih.torrent"), b"ignored").unwrap();
+
+    store
+        .upsert_discovery_state("wayback:example.org/torrents.json", "", "abc", true, 2)
+        .unwrap();
+
+    let state = Arc::new(AppState {
+        store,
+        mirror_torrents: true,
+        torrents_dir,
+    });
+    let app = build_router(state);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["active_torrents"], 2);
+    assert_eq!(json["mirrored_torrent_files"], 1);
+    assert_eq!(json["metadata_coverage_pct"], 50.0);
+    assert_eq!(json["mirror_torrents_enabled"], true);
+    assert_eq!(
+        json["discovery_sources"][0]["source_key"],
+        "wayback:example.org/torrents.json"
+    );
+    assert_eq!(json["discovery_sources"][0]["last_count"], 2);
+
+    let index_resp = app
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(index_resp.status(), StatusCode::OK);
+    let html = String::from_utf8(
+        axum::body::to_bytes(index_resp.into_body(), 1024 * 256)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(html.contains("1 / 2 (50.0%)"));
+    assert!(html.contains("wayback:example.org/torrents.json"));
+}
+
+#[test]
+fn parsers_handle_malformed_corpus_without_panicking() {
+    use annas_torrent_mirror::ingest::bencode::{compute_infohash, decode, decode_prefix};
+    use annas_torrent_mirror::ingest::json_feed::parse_json_feed;
+    use annas_torrent_mirror::metadata::dht::{decode_get_peers_response, parse_compact_nodes};
+    use annas_torrent_mirror::metadata::peers::{
+        parse_compact_ipv4_peers, parse_http_announce_peers,
+    };
+
+    let samples: &[&[u8]] = &[
+        b"",
+        b"i",
+        b"i-e",
+        b"i999999999999999999999999999999e",
+        b"9999999999999999999999:abc",
+        b"d1:a",
+        b"d1:a1:be",
+        b"l1:ai42e",
+        b"d1:rd5:nodes10:shortbytes6:valuesl3:bad1:xee1:t2:ab1:y1:re",
+        b"{invalid json",
+        b"[{\"btih\": \"../../../etc/passwd\", \"data_size\": -1}]",
+        b"\xff\xfe\xfd\x00\x01\x02\x03",
+    ];
+
+    for sample in samples {
+        let _ = decode(sample);
+        let _ = decode_prefix(sample);
+        let _ = compute_infohash(sample);
+        let _ = parse_torrent_file(sample, "fb", "top", "grp", "src");
+        let _ = parse_json_feed(sample, "fuzz");
+        let _ = parse_compact_ipv4_peers(sample);
+        let _ = parse_http_announce_peers(sample);
+        let _ = parse_compact_nodes(sample);
+        let _ = decode_get_peers_response(sample, None);
+    }
 }

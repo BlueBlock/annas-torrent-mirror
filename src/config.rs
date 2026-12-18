@@ -114,6 +114,23 @@ pub struct ServeArgs {
     #[arg(long, env = "ATM_METADATA_CONCURRENCY", default_value_t = 4)]
     pub metadata_concurrency: usize,
 
+    /// Disable BEP 5 DHT peer discovery fallback during metadata fetching
+    #[arg(long = "no-dht", env = "ATM_NO_DHT", default_value_t = false)]
+    pub no_dht: bool,
+
+    /// BEP 5 DHT bootstrap nodes (`host:port`) used when trackers return too few peers. Repeatable or comma-separated.
+    #[arg(
+        long = "dht-bootstrap",
+        env = "ATM_DHT_BOOTSTRAP",
+        value_delimiter = ',',
+        default_values_t = vec![
+            "router.bittorrent.com:6881".to_string(),
+            "dht.transmissionbt.com:6881".to_string(),
+            "router.utorrent.com:6881".to_string(),
+        ]
+    )]
+    pub dht_bootstrap: Vec<String>,
+
     /// Explicit structured discovery sources (`wayback:<url>`, `github:<owner>/<repo>[@path]`, `ia:<id>`, `peer:<url>`). Repeatable or comma-separated.
     #[arg(
         long = "discover-source",
@@ -251,6 +268,23 @@ pub struct FetchMetadataArgs {
     /// Maximum concurrent BEP 9 metadata workers
     #[arg(long, default_value_t = 4)]
     pub concurrency: usize,
+
+    /// Disable BEP 5 DHT peer discovery fallback
+    #[arg(long = "no-dht", env = "ATM_NO_DHT", default_value_t = false)]
+    pub no_dht: bool,
+
+    /// BEP 5 DHT bootstrap nodes (`host:port`). Repeatable or comma-separated.
+    #[arg(
+        long = "dht-bootstrap",
+        env = "ATM_DHT_BOOTSTRAP",
+        value_delimiter = ',',
+        default_values_t = vec![
+            "router.bittorrent.com:6881".to_string(),
+            "dht.transmissionbt.com:6881".to_string(),
+            "router.utorrent.com:6881".to_string(),
+        ]
+    )]
+    pub dht_bootstrap: Vec<String>,
 }
 
 #[derive(Debug, Clone, Args)]

@@ -61,6 +61,28 @@
     </div>
   </div>
   {% endif %}
+  {% if mirror_torrents || mirrored_torrent_files > 0 || !discovery_sources.is_empty() %}
+  <div class="coverage-strip" aria-label="Local mirror and discovery status">
+    <div class="coverage-item">
+      <span class="coverage-label">.torrent mirror</span>
+      <span class="coverage-value mono">{{ mirrored_torrent_files }} / {{ summary.active_torrents }} ({{ metadata_coverage_pct_label }}%)</span>
+      {% if !mirror_torrents %}
+      <span class="tag">hosting off</span>
+      {% endif %}
+    </div>
+    {% if !discovery_sources.is_empty() %}
+    <div class="discovery-strip">
+      <span class="coverage-label">Discovery</span>
+      {% for src in discovery_sources %}
+      <span class="discovery-chip" title="Last checked {{ src.last_checked_ago }}">
+        <span class="mono">{{ src.source_key }}</span>
+        <span class="discovery-meta">&middot; {{ src.last_count }} &middot; {{ src.last_checked_ago }}</span>
+      </span>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
 </section>
 
 <div class="workspace-grid">
