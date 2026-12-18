@@ -23,7 +23,7 @@ serde_json = "1"
 sha1 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "fs", "sync"] }
-tower-http = { version = "0.6", features = ["compression-gzip", "limit", "trace"] }
+tower-http = { version = "0.7", features = ["compression-gzip", "limit", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
