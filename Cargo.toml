@@ -10,7 +10,7 @@ readme = "README.md"
 
 [dependencies]
 anyhow = "1"
-askama = "0.13"
+askama = "0.16"
 axum = "0.8"
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
