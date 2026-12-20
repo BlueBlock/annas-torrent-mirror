@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use tracing::info;
 
-const CURRENT_SCHEMA_VERSION: i32 = 3;
+const CURRENT_SCHEMA_VERSION: i32 = 4;
 
 /// Thread-safe SQLite store with separated read/write connections, WAL mode,
 /// automatic legacy v1->v2 schema migrations, and busy_timeout protection.
@@ -127,6 +127,7 @@ fn migrate(conn: &Connection) -> Result<()> {
             obsolete INTEGER NOT NULL DEFAULT 0,
             embargo INTEGER NOT NULL DEFAULT 0,
             seeders INTEGER NOT NULL DEFAULT 0,
+            prev_seeders INTEGER,
             leechers INTEGER NOT NULL DEFAULT 0,
             completed INTEGER NOT NULL DEFAULT 0,
             stats_scraped_at DATETIME,
@@ -178,6 +179,7 @@ fn migrate(conn: &Connection) -> Result<()> {
         ("source", "TEXT NOT NULL DEFAULT 'legacy'"),
         ("trackers_json", "TEXT NOT NULL DEFAULT '[]'"),
         ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ("prev_seeders", "INTEGER"),
     ] {
         if !existing_cols.contains(col_name) {
             conn.execute(

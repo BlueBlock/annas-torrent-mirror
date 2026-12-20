@@ -379,6 +379,7 @@ pub fn parse_torrent_file(
         obsolete: false,
         embargo: false,
         seeders: 0,
+        prev_seeders: None,
         leechers: 0,
         completed: 0,
         stats_scraped_at: String::new(),

@@ -12,9 +12,9 @@ use tracing::error;
 
 use crate::db::queries::DiscoveryState;
 use crate::models::{
-    CatalogSummary, GeneratedTorrentEntry, GroupData, TorrentView, extract_trackers_from_magnet,
-    format_data_size, format_time_since, normalize_btih, sanitize_torrent_filename,
-    unique_torrent_filename,
+    CatalogSummary, GeneratedTorrentEntry, GroupData, PriorityMode, TorrentView,
+    extract_trackers_from_magnet, format_data_size, format_time_since, normalize_btih,
+    sanitize_torrent_filename, unique_torrent_filename,
 };
 use crate::web::export::{build_stored_zip, safe_json_for_script, to_txt, to_xml};
 use crate::web::{AppState, EmbeddedAssets};
@@ -118,6 +118,8 @@ pub struct GenerateListForm {
     pub group: String,
     #[serde(rename = "includeZeroSeeders", default)]
     pub include_zero_seeders: Option<String>,
+    #[serde(default)]
+    pub priority: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +134,8 @@ pub struct DynGenerateQuery {
     pub group: String,
     #[serde(default, alias = "includeZeroSeeders")]
     pub include_zero_seeders: Option<String>,
+    #[serde(default)]
+    pub priority: String,
 }
 
 /// JSON payload compatible with Anna's Archive's `/dyn/generate_torrents` and companion CLI tools
@@ -403,6 +407,7 @@ pub async fn handle_generate_list(
         Some(form.group.clone())
     };
     let include_zero = parse_bool_flag(form.include_zero_seeders.as_deref());
+    let priority = PriorityMode::parse_opt(Some(&form.priority));
 
     let entries = match load_generated_entries(
         &state,
@@ -410,6 +415,7 @@ pub async fn handle_generate_list(
         &list_type,
         group_filter,
         include_zero,
+        priority,
     )
     .await
     {
@@ -444,6 +450,7 @@ pub async fn handle_dyn_generate_torrents(
         Some(query.group.clone())
     };
     let include_zero = parse_bool_flag(query.include_zero_seeders.as_deref());
+    let priority = PriorityMode::parse_opt(Some(&query.priority));
 
     let entries = match load_generated_entries(
         &state,
@@ -451,6 +458,7 @@ pub async fn handle_dyn_generate_torrents(
         &list_type,
         group_filter,
         include_zero,
+        priority,
     )
     .await
     {
@@ -496,18 +504,20 @@ async fn load_generated_entries(
     list_type: &str,
     group_filter: Option<String>,
     include_zero: bool,
+    priority: PriorityMode,
 ) -> Result<Vec<GeneratedTorrentEntry>, Response> {
     let store = state.store.clone();
     let list_type = list_type.to_string();
     let mirror_torrents = state.mirror_torrents;
 
     let generated = tokio::task::spawn_blocking(move || {
-        store.generate_torrent_list(
+        store.generate_torrent_list_with_priority(
             max_tb,
             &list_type,
             group_filter.as_deref(),
             include_zero,
             mirror_torrents,
+            priority,
         )
     })
     .await;

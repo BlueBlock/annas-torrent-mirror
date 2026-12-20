@@ -44,6 +44,12 @@
     <button type="button" class="tier-pill" data-tier-filter="zero" aria-pressed="false">
       <span class="dot dot-critical" aria-hidden="true"></span> 0 seeders
     </button>
+    <button type="button" class="tier-pill" data-tier-filter="stuck" aria-pressed="false">
+      <span class="dot dot-critical" aria-hidden="true"></span> Stuck
+    </button>
+    <button type="button" class="tier-pill" data-tier-filter="dropping" aria-pressed="false">
+      <span class="dot dot-low" aria-hidden="true"></span> Dropping
+    </button>
     <button type="button" class="tier-pill" data-tier-filter="healthy" aria-pressed="false">
       <span class="dot dot-healthy" aria-hidden="true"></span> &ge;4 seeders
     </button>
@@ -72,7 +78,9 @@
         data-sort-size="{{ t.data_size }}"
         data-sort-files="{{ t.num_files }}"
         data-sort-seeders="{{ t.seeders }}"
-        data-sort-leechers="{{ t.leechers }}">
+        data-sort-leechers="{{ t.leechers }}"
+        data-is-stuck="{% if t.is_stuck %}1{% else %}0{% endif %}"
+        data-is-dropping="{% if t.is_dropping %}1{% else %}0{% endif %}">
         <td class="{% if t.obsolete %}is-obsolete{% endif %}">
           <a class="torrent-link" href="/stats/{{ t.btih }}">{{ t.display_name }}</a>
         </td>
@@ -86,6 +94,12 @@
             <span>
               <span class="status-seed">{{ t.formatted_seeders }}</span><span class="status-leech"> / {{ t.formatted_leechers }}</span>
             </span>
+            {% if t.is_stuck %}
+            <span class="tag tag-danger" title="Zero seeders with active leechers waiting">stuck</span>
+            {% endif %}
+            {% if !t.seeder_delta_label.is_empty() %}
+            <span class="tag {% if t.is_dropping %}tag-warn{% else %}tag-ok{% endif %}" title="Change since previous scrape">{{ t.seeder_delta_label }}</span>
+            {% endif %}
             {% if t.aa_currently_seeding %}
             <span class="aa-mark" title="Marked as seeded by Anna's Archive">AA</span>
             {% endif %}

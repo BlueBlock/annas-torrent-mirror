@@ -24,6 +24,8 @@ pub struct Torrent {
     pub obsolete: bool,
     pub embargo: bool,
     pub seeders: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_seeders: Option<i64>,
     pub leechers: i64,
     pub completed: i64,
     pub stats_scraped_at: String,
@@ -67,6 +69,10 @@ pub struct TorrentView {
     pub partially_broken: bool,
     pub aa_currently_seeding: bool,
     pub seeders: i64,
+    pub seeder_delta: Option<i64>,
+    pub seeder_delta_label: String,
+    pub is_stuck: bool,
+    pub is_dropping: bool,
     pub leechers: i64,
     pub completed: i64,
     pub formatted_seeders: String,
@@ -96,6 +102,15 @@ impl TorrentView {
             _ => "🟢",
         };
 
+        let seeder_delta = t.prev_seeders.map(|prev| t.seeders - prev);
+        let is_dropping = seeder_delta.is_some_and(|d| d < 0);
+        let seeder_delta_label = match seeder_delta {
+            Some(d) if d < 0 => format!("↓{}", d.saturating_abs()),
+            Some(d) if d > 0 => format!("↑{d}"),
+            _ => String::new(),
+        };
+        let is_stuck = t.seeders == 0 && t.leechers > 0;
+
         Self {
             btih: t.btih.clone(),
             url: t.url.clone(),
@@ -116,6 +131,10 @@ impl TorrentView {
             partially_broken: t.partially_broken,
             aa_currently_seeding: t.aa_currently_seeding,
             seeders: t.seeders,
+            seeder_delta,
+            seeder_delta_label,
+            is_stuck,
+            is_dropping,
             leechers: t.leechers,
             completed: t.completed,
             formatted_seeders: format_number(t.seeders),
@@ -156,8 +175,49 @@ pub struct CatalogSummary {
     pub total_data_bytes: i64,
     pub low_seeder_torrents: i64,
     pub zero_seeder_torrents: i64,
+    #[serde(default)]
+    pub stuck_torrents: i64,
+    #[serde(default)]
+    pub dropping_torrents: i64,
     pub group_count: i64,
     pub last_scraped_at: Option<String>,
+}
+
+/// Seeding-list prioritization strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriorityMode {
+    /// Deterministic: lowest seeders first, breaking ties by largest payload.
+    #[default]
+    Seeders,
+    /// Archived Anna's Archive formula with random jitter to spread volunteers:
+    /// `(seeders + 0.1 * leechers) * (data_size / avg_data_size) + random(0, 2)` ascending.
+    Aa,
+}
+
+impl PriorityMode {
+    pub fn parse_opt(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("aa") | Some("weighted") | Some("aa_weighted") | Some("aa-weighted") => Self::Aa,
+            _ => Self::Seeders,
+        }
+    }
+}
+
+/// Compute the archived Anna's Archive seeding priority score (lower = more urgent).
+pub fn aa_priority_score(
+    seeders: i64,
+    leechers: i64,
+    data_size: i64,
+    avg_data_size: f64,
+    jitter: f64,
+) -> f64 {
+    let size_ratio = if avg_data_size > 0.0 {
+        (data_size.max(0) as f64) / avg_data_size
+    } else {
+        1.0
+    };
+    ((seeders.max(0) as f64) + 0.1 * (leechers.max(0) as f64)) * size_ratio + jitter
 }
 
 /// One row in a generated seeding list (`/generate-torrent-list`).

@@ -155,6 +155,8 @@
       const seeders = Number(row.getAttribute("data-sort-seeders") || "0");
       if (tier === "low") return seeders < 4;
       if (tier === "zero") return seeders === 0;
+      if (tier === "stuck") return row.getAttribute("data-is-stuck") === "1";
+      if (tier === "dropping") return row.getAttribute("data-is-dropping") === "1";
       if (tier === "healthy") return seeders >= 4;
       return true;
     }

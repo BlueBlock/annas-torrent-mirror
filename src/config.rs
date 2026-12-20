@@ -1,6 +1,43 @@
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+use crate::models::PriorityMode;
+
+/// Default public UDP fallback trackers used when a torrent carries no tracker URLs.
+pub const DEFAULT_FALLBACK_TRACKERS: &[&str] = &[
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://exodus.desync.com:6969/announce",
+];
+
+fn default_fallback_trackers() -> Vec<String> {
+    DEFAULT_FALLBACK_TRACKERS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+/// CLI prioritization mode for `pack`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum PackPriority {
+    /// Deterministic: lowest seeders first, breaking ties by largest payload.
+    #[default]
+    Seeders,
+    /// Archived Anna's Archive formula with random jitter to spread volunteers across swarms.
+    Aa,
+}
+
+impl From<PackPriority> for PriorityMode {
+    fn from(value: PackPriority) -> Self {
+        match value {
+            PackPriority::Seeders => Self::Seeders,
+            PackPriority::Aa => Self::Aa,
+        }
+    }
+}
 
 /// Self-hosted archival torrent catalog, multi-tracker health monitor, and seeding list generator.
 #[derive(Debug, Parser)]
@@ -74,7 +111,7 @@ pub struct ServeArgs {
         long = "tracker",
         env = "ATM_TRACKERS",
         value_delimiter = ',',
-        default_values_t = vec!["udp://tracker.opentrackr.org:1337/announce".to_string()]
+        default_values_t = default_fallback_trackers()
     )]
     pub fallback_trackers: Vec<String>,
 
@@ -190,7 +227,7 @@ pub struct ScrapeArgs {
         long = "tracker",
         env = "ATM_TRACKERS",
         value_delimiter = ',',
-        default_values_t = vec!["udp://tracker.opentrackr.org:1337/announce".to_string()]
+        default_values_t = default_fallback_trackers()
     )]
     pub fallback_trackers: Vec<String>,
 
@@ -225,6 +262,10 @@ pub struct PackArgs {
     #[arg(long, default_value_t = false)]
     pub include_zero_seeders: bool,
 
+    /// Seeding-list prioritization strategy (`seeders` or `aa` weighted with jitter)
+    #[arg(long, value_enum, default_value_t = PackPriority::Seeders)]
+    pub priority: PackPriority,
+
     /// Only copy locally mirrored .torrent files; never download from remote catalog URLs
     #[arg(long, default_value_t = false)]
     pub local_only: bool,
@@ -253,7 +294,7 @@ pub struct FetchMetadataArgs {
         long = "tracker",
         env = "ATM_TRACKERS",
         value_delimiter = ',',
-        default_values_t = vec!["udp://tracker.opentrackr.org:1337/announce".to_string()]
+        default_values_t = default_fallback_trackers()
     )]
     pub fallback_trackers: Vec<String>,
 

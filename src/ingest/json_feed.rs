@@ -110,6 +110,7 @@ pub fn parse_json_feed(bytes: &[u8], default_source: &str) -> Result<Vec<Torrent
             obsolete: raw.obsolete.unwrap_or(false),
             embargo: raw.embargo.unwrap_or(false),
             seeders: raw.seeders.unwrap_or(0).max(0),
+            prev_seeders: None,
             leechers: raw.leechers.unwrap_or(0).max(0),
             completed: raw.completed.unwrap_or(0).max(0),
             stats_scraped_at: raw.stats_scraped_at.unwrap_or_default(),

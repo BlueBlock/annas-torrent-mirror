@@ -365,6 +365,7 @@ async fn run_pack(args: PackArgs) -> Result<()> {
         max_tb: args.max_tb,
         group: args.group,
         include_zero_seeders: args.include_zero_seeders,
+        priority: args.priority.into(),
         local_only: args.local_only,
         write_magnets: args.write_magnets.clone(),
         concurrency: args.concurrency,
@@ -477,6 +478,8 @@ fn run_status(args: StatusArgs) -> Result<()> {
     );
     println!("Low seeders (<4): {}", summary.low_seeder_torrents);
     println!("Zero seeders:     {}", summary.zero_seeder_torrents);
+    println!("Stuck (0s, >0l):  {}", summary.stuck_torrents);
+    println!("Dropping seeders: {}", summary.dropping_torrents);
     println!("Groups:           {}", summary.group_count);
     println!(
         "Last scraped at:  {}",
