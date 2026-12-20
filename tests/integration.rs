@@ -636,6 +636,7 @@ async fn pack_cli_exports_verified_local_and_remote_torrents_and_magnets() {
         max_tb: None,
         group: None,
         include_zero_seeders: false,
+        priority: annas_torrent_mirror::models::PriorityMode::Seeders,
         local_only: false,
         write_magnets: Some(magnets_file.clone()),
         concurrency: 2,
@@ -923,6 +924,7 @@ async fn bep9_metadata_materializer_fetches_verifies_and_caches_torrent() {
             obsolete: false,
             embargo: false,
             seeders: 3,
+            prev_seeders: None,
             leechers: 0,
             completed: 10,
             stats_scraped_at: String::new(),
@@ -990,6 +992,7 @@ async fn api_stats_and_index_expose_mirror_coverage_and_discovery_state() {
                 obsolete: false,
                 embargo: false,
                 seeders: 5,
+                prev_seeders: None,
                 leechers: 1,
                 completed: 10,
                 stats_scraped_at: String::new(),
@@ -1090,4 +1093,97 @@ fn parsers_handle_malformed_corpus_without_panicking() {
         let _ = parse_compact_nodes(sample);
         let _ = decode_get_peers_response(sample, None);
     }
+}
+
+#[tokio::test]
+async fn triage_badges_and_aa_priority_endpoint_work() {
+    use annas_torrent_mirror::config::DEFAULT_FALLBACK_TRACKERS;
+    use annas_torrent_mirror::models::{ScrapeResult, Torrent};
+
+    assert_eq!(DEFAULT_FALLBACK_TRACKERS.len(), 5);
+
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(&tmp.path().join("torrents.db")).unwrap();
+    let btih = "abcdef0123456789abcdef0123456789abcdef01";
+    store
+        .upsert_torrents(&[Torrent {
+            url: String::new(),
+            top_level_group_name: "managed_by_aa".into(),
+            group_name: "aa_magazines".into(),
+            display_name: "bleeding_journal.torrent".into(),
+            added_to_torrents_list_at: "2026-04-06".into(),
+            is_metadata: false,
+            btih: btih.into(),
+            magnet_link: format!("magnet:?xt=urn:btih:{btih}"),
+            torrent_size: 1024,
+            num_files: 10,
+            data_size: 1024 * 1024 * 1024,
+            aa_currently_seeding: true,
+            obsolete: false,
+            embargo: false,
+            seeders: 2,
+            prev_seeders: None,
+            leechers: 10,
+            completed: 5,
+            stats_scraped_at: "2026-12-15T00:00:00Z".into(),
+            partially_broken: false,
+            source: "ator".into(),
+            trackers: vec![],
+        }])
+        .unwrap();
+    store
+        .record_scrape_results(&[(
+            btih.to_string(),
+            ScrapeResult {
+                seeders: 0,
+                leechers: 60,
+                completed: 5,
+            },
+        )])
+        .unwrap();
+
+    let state = Arc::new(AppState {
+        store,
+        mirror_torrents: false,
+        torrents_dir: tmp.path().join("assets").join("torrents"),
+    });
+    let app = build_router(state);
+
+    let resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), 1024 * 256)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(html.contains("stuck"));
+    assert!(html.contains("↓2"));
+    assert!(html.contains("1 dropping since last scrape"));
+    assert!(html.contains("1 stuck with leechers"));
+    assert!(html.contains(r#"value="aa""#));
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/dyn/generate_torrents?max_tb=0.05&includeZeroSeeders=true&priority=aa")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(json[0]["btih"], btih);
 }

@@ -7,9 +7,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::db::SqliteStore;
 use crate::models::{
-    CatalogSummary, DailySeederStat, GeneratedTorrentEntry, GroupData, ScrapeResult,
-    SeederHistoryPoint, Torrent, TorrentView, extract_trackers_from_magnet, format_data_size,
-    normalize_btih,
+    CatalogSummary, DailySeederStat, GeneratedTorrentEntry, GroupData, PriorityMode, ScrapeResult,
+    SeederHistoryPoint, Torrent, TorrentView, aa_priority_score, extract_trackers_from_magnet,
+    format_data_size, normalize_btih,
 };
 
 const TORRENT_SELECT_COLS: &str = r#"
@@ -33,7 +33,8 @@ const TORRENT_SELECT_COLS: &str = r#"
     COALESCE(stats_scraped_at, ''),
     COALESCE(partially_broken, 0),
     COALESCE(source, ''),
-    COALESCE(trackers_json, '[]')
+    COALESCE(trackers_json, '[]'),
+    prev_seeders
 "#;
 
 fn row_to_torrent(row: &Row<'_>) -> rusqlite::Result<Torrent> {
@@ -56,6 +57,7 @@ fn row_to_torrent(row: &Row<'_>) -> rusqlite::Result<Torrent> {
         obsolete: row.get::<_, i64>(12)? != 0,
         embargo: row.get::<_, i64>(13)? != 0,
         seeders: row.get(14)?,
+        prev_seeders: row.get(21)?,
         leechers: row.get(15)?,
         completed: row.get(16)?,
         stats_scraped_at: row.get(17)?,
@@ -177,7 +179,15 @@ impl SqliteStore {
             let mut update_stmt = tx.prepare_cached(
                 r#"
                 UPDATE torrents
-                SET seeders = ?1, leechers = ?2, completed = ?3, stats_scraped_at = ?4, updated_at = ?4
+                SET prev_seeders = CASE
+                        WHEN stats_scraped_at IS NOT NULL AND stats_scraped_at != '' THEN seeders
+                        ELSE NULL
+                    END,
+                    seeders = ?1,
+                    leechers = ?2,
+                    completed = ?3,
+                    stats_scraped_at = ?4,
+                    updated_at = ?4
                 WHERE btih = ?5
                 "#,
             )?;
@@ -548,6 +558,8 @@ impl SqliteStore {
                     COALESCE(SUM(CASE WHEN obsolete = 0 AND embargo = 0 THEN data_size ELSE 0 END), 0) AS total_data_bytes,
                     COALESCE(SUM(CASE WHEN obsolete = 0 AND embargo = 0 AND seeders < 4 THEN 1 ELSE 0 END), 0) AS low_seeder_torrents,
                     COALESCE(SUM(CASE WHEN obsolete = 0 AND embargo = 0 AND seeders = 0 THEN 1 ELSE 0 END), 0) AS zero_seeder_torrents,
+                    COALESCE(SUM(CASE WHEN obsolete = 0 AND embargo = 0 AND seeders = 0 AND leechers > 0 THEN 1 ELSE 0 END), 0) AS stuck_torrents,
+                    COALESCE(SUM(CASE WHEN obsolete = 0 AND embargo = 0 AND prev_seeders IS NOT NULL AND seeders < prev_seeders THEN 1 ELSE 0 END), 0) AS dropping_torrents,
                     COUNT(DISTINCT group_name) AS group_count,
                     MAX(NULLIF(stats_scraped_at, '')) AS last_scraped_at
                 FROM torrents
@@ -560,8 +572,10 @@ impl SqliteStore {
                         total_data_bytes: row.get(2)?,
                         low_seeder_torrents: row.get(3)?,
                         zero_seeder_torrents: row.get(4)?,
-                        group_count: row.get(5)?,
-                        last_scraped_at: row.get(6)?,
+                        stuck_torrents: row.get(5)?,
+                        dropping_torrents: row.get(6)?,
+                        group_count: row.get(7)?,
+                        last_scraped_at: row.get(8)?,
                     })
                 },
             )
@@ -578,6 +592,26 @@ impl SqliteStore {
         group_filter: Option<&str>,
         include_zero_seeders: bool,
         mirror_torrents: bool,
+    ) -> Result<Vec<GeneratedTorrentEntry>> {
+        self.generate_torrent_list_with_priority(
+            max_tb,
+            list_type,
+            group_filter,
+            include_zero_seeders,
+            mirror_torrents,
+            PriorityMode::Seeders,
+        )
+    }
+
+    /// Generate a prioritized seeding list using the selected `PriorityMode`.
+    pub fn generate_torrent_list_with_priority(
+        &self,
+        max_tb: Option<f64>,
+        list_type: &str,
+        group_filter: Option<&str>,
+        include_zero_seeders: bool,
+        mirror_torrents: bool,
+        priority: PriorityMode,
     ) -> Result<Vec<GeneratedTorrentEntry>> {
         let max_bytes: Option<i64> = match max_tb {
             Some(tb) => {
@@ -596,22 +630,30 @@ impl SqliteStore {
         let min_seeders = if include_zero_seeders { 0 } else { 1 };
         let group = group_filter.map(str::trim).filter(|s| !s.is_empty());
 
-        self.with_read(|conn| {
-            let mut result = Vec::new();
-            let mut total_bytes: i64 = 0;
+        struct Candidate {
+            btih: String,
+            display_name: String,
+            magnet_link: String,
+            url: String,
+            data_size: i64,
+            torrent_size: i64,
+            seeders: i64,
+            leechers: i64,
+        }
 
+        let mut candidates = self.with_read(|conn| {
             let sql = if group.is_some() {
                 r#"
-                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(torrent_size, 0), COALESCE(seeders, 0)
+                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(torrent_size, 0), COALESCE(seeders, 0), COALESCE(leechers, 0)
                 FROM torrents
-                WHERE obsolete = 0 AND embargo = 0 AND seeders >= ?1 AND group_name = ?2
+                WHERE obsolete = 0 AND embargo = 0 AND seeders >= ?1 AND group_name = ?2 AND data_size > 0
                 ORDER BY seeders ASC, data_size DESC
                 "#
             } else {
                 r#"
-                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(torrent_size, 0), COALESCE(seeders, 0)
+                SELECT btih, COALESCE(display_name, ''), COALESCE(magnet_link, ''), COALESCE(url, ''), COALESCE(data_size, 0), COALESCE(torrent_size, 0), COALESCE(seeders, 0), COALESCE(leechers, 0)
                 FROM torrents
-                WHERE obsolete = 0 AND embargo = 0 AND seeders >= ?1
+                WHERE obsolete = 0 AND embargo = 0 AND seeders >= ?1 AND data_size > 0
                 ORDER BY seeders ASC, data_size DESC
                 "#
             };
@@ -623,51 +665,79 @@ impl SqliteStore {
                 stmt.query(params![min_seeders])?
             };
 
+            let mut out = Vec::new();
             while let Some(row) = rows.next()? {
-                let btih: String = row.get(0)?;
-                let display_name: String = row.get(1)?;
-                let magnet_link: String = row.get(2)?;
-                let url: String = row.get(3)?;
-                let data_size: i64 = row.get(4)?;
-                let torrent_size: i64 = row.get(5)?;
-                let seeders: i64 = row.get(6)?;
-
-                if data_size <= 0 {
-                    continue;
-                }
-                if let Some(limit) = max_bytes
-                    && total_bytes.saturating_add(data_size) > limit
-                {
-                    // Unlike legacy `break`, continue scanning smaller torrents that still fit the remaining budget.
-                    continue;
-                }
-
-                let torrent_url = if mirror_torrents {
-                    format!("/assets/torrents/{btih}.torrent")
-                } else {
-                    url
-                };
-
-                let (magnet_opt, url_opt) = match list_type {
-                    "magnet" => (Some(magnet_link), None),
-                    "torrent" => (None, Some(torrent_url)),
-                    "both" => (Some(magnet_link), Some(torrent_url)),
-                    _ => (Some(magnet_link), None),
-                };
-
-                result.push(GeneratedTorrentEntry {
-                    btih,
-                    display_name,
-                    data_size,
-                    torrent_size,
-                    seeders,
-                    magnet_link: magnet_opt,
-                    torrent_url: url_opt,
+                out.push(Candidate {
+                    btih: row.get(0)?,
+                    display_name: row.get(1)?,
+                    magnet_link: row.get(2)?,
+                    url: row.get(3)?,
+                    data_size: row.get(4)?,
+                    torrent_size: row.get(5)?,
+                    seeders: row.get(6)?,
+                    leechers: row.get(7)?,
                 });
-                total_bytes = total_bytes.saturating_add(data_size);
             }
-            Ok(result)
-        })
+            Ok(out)
+        })?;
+
+        if priority == PriorityMode::Aa && !candidates.is_empty() {
+            let total_size: f64 = candidates.iter().map(|c| c.data_size.max(0) as f64).sum();
+            let avg_size = total_size / (candidates.len() as f64);
+            let mut rng = JitterRng::seeded();
+            let mut scored: Vec<(f64, Candidate)> = candidates
+                .into_iter()
+                .map(|c| {
+                    let score = aa_priority_score(
+                        c.seeders,
+                        c.leechers,
+                        c.data_size,
+                        avg_size,
+                        rng.next_f64_0_2(),
+                    );
+                    (score, c)
+                })
+                .collect();
+            scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+            candidates = scored.into_iter().map(|(_, c)| c).collect();
+        }
+
+        let mut result = Vec::new();
+        let mut total_bytes: i64 = 0;
+
+        for c in candidates {
+            if let Some(limit) = max_bytes
+                && total_bytes.saturating_add(c.data_size) > limit
+            {
+                // Unlike legacy `break`, continue scanning smaller torrents that still fit the remaining budget.
+                continue;
+            }
+
+            let torrent_url = if mirror_torrents {
+                format!("/assets/torrents/{}.torrent", c.btih)
+            } else {
+                c.url
+            };
+
+            let (magnet_opt, url_opt) = match list_type {
+                "magnet" => (Some(c.magnet_link), None),
+                "torrent" => (None, Some(torrent_url)),
+                "both" => (Some(c.magnet_link), Some(torrent_url)),
+                _ => (Some(c.magnet_link), None),
+            };
+
+            total_bytes = total_bytes.saturating_add(c.data_size);
+            result.push(GeneratedTorrentEntry {
+                btih: c.btih,
+                display_name: c.display_name,
+                data_size: c.data_size,
+                torrent_size: c.torrent_size,
+                seeders: c.seeders,
+                magnet_link: magnet_opt,
+                torrent_url: url_opt,
+            });
+        }
+        Ok(result)
     }
 
     /// Import all torrents (and daily stats) from a legacy SQLite DB into this store.
@@ -726,6 +796,7 @@ impl SqliteStore {
                 obsolete: row.get::<_, i64>(12)? != 0,
                 embargo: row.get::<_, i64>(13)? != 0,
                 seeders: row.get(14)?,
+                prev_seeders: None,
                 leechers: row.get(15)?,
                 completed: row.get(16)?,
                 stats_scraped_at: row.get(17)?,
@@ -914,6 +985,36 @@ pub struct DiscoveryState {
     pub last_count: i64,
 }
 
+/// Zero-dependency SplitMix64 PRNG seeded from `RandomState` for AA-weighted jitter.
+struct JitterRng {
+    state: u64,
+}
+
+impl JitterRng {
+    fn seeded() -> Self {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+
+        let mut h = RandomState::new().build_hasher();
+        h.write_i128(Timestamp::now().as_nanosecond());
+        Self { state: h.finish() }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Returns a uniform float in `[0.0, 2.0)`.
+    fn next_f64_0_2(&mut self) -> f64 {
+        let unit = (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64);
+        unit * 2.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -937,6 +1038,7 @@ mod tests {
             obsolete: false,
             embargo: false,
             seeders,
+            prev_seeders: None,
             leechers: 1,
             completed: 5,
             stats_scraped_at: String::new(),
@@ -1048,5 +1150,108 @@ mod tests {
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].date, "2024-08-15");
         assert!((history[0].seeders - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scrape_tracks_prev_seeders_stuck_and_dropping_counts() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let btih_drop = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let btih_stuck = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let mut t_drop = sample_torrent(btih_drop, "drop.torrent", 2, 1024);
+        t_drop.stats_scraped_at = "2026-12-15T00:00:00Z".into();
+        let t_stuck = sample_torrent(btih_stuck, "stuck.torrent", 0, 1024);
+        store.upsert_torrents(&[t_drop, t_stuck]).unwrap();
+
+        // First live scrape on t_drop sees 0 seeders and 60 leechers; since stats_scraped_at was
+        // already populated from the imported snapshot, prev_seeders becomes 2.
+        // t_stuck had empty stats_scraped_at, so prev_seeders stays None.
+        store
+            .record_scrape_results(&[
+                (
+                    btih_drop.to_string(),
+                    ScrapeResult {
+                        seeders: 0,
+                        leechers: 60,
+                        completed: 12,
+                    },
+                ),
+                (
+                    btih_stuck.to_string(),
+                    ScrapeResult {
+                        seeders: 0,
+                        leechers: 5,
+                        completed: 1,
+                    },
+                ),
+            ])
+            .unwrap();
+
+        let loaded_drop = store.fetch_torrent_by_btih(btih_drop).unwrap().unwrap();
+        assert_eq!(loaded_drop.prev_seeders, Some(2));
+        let view = TorrentView::from_torrent(&loaded_drop);
+        assert_eq!(view.seeder_delta, Some(-2));
+        assert_eq!(view.seeder_delta_label, "↓2");
+        assert!(view.is_dropping);
+        assert!(view.is_stuck);
+
+        let loaded_stuck = store.fetch_torrent_by_btih(btih_stuck).unwrap().unwrap();
+        assert_eq!(loaded_stuck.prev_seeders, None);
+
+        let summary = store.fetch_catalog_summary().unwrap();
+        assert_eq!(summary.zero_seeder_torrents, 2);
+        assert_eq!(summary.stuck_torrents, 2);
+        assert_eq!(summary.dropping_torrents, 1);
+
+        // Next scrape holds at 0 -> delta returns to 0 and dropping_torrents clears.
+        store
+            .record_scrape_results(&[(
+                btih_drop.to_string(),
+                ScrapeResult {
+                    seeders: 0,
+                    leechers: 58,
+                    completed: 12,
+                },
+            )])
+            .unwrap();
+        let summary2 = store.fetch_catalog_summary().unwrap();
+        assert_eq!(summary2.dropping_torrents, 0);
+        assert_eq!(summary2.stuck_torrents, 2);
+    }
+
+    #[test]
+    fn aa_priority_mode_scores_and_packs_within_budget() {
+        let low = aa_priority_score(1, 0, 100, 100.0, 0.0);
+        let high = aa_priority_score(10, 5, 100, 100.0, 0.0);
+        assert!(low < high);
+
+        let store = SqliteStore::open_in_memory().unwrap();
+        let tib = 1024_i64 * 1024 * 1024 * 1024;
+        let t1 = sample_torrent(
+            "1111111111111111111111111111111111111111",
+            "rare.torrent",
+            1,
+            tib / 2,
+        );
+        let t2 = sample_torrent(
+            "2222222222222222222222222222222222222222",
+            "common.torrent",
+            100,
+            tib / 2,
+        );
+        store.upsert_torrents(&[t1, t2]).unwrap();
+
+        let list = store
+            .generate_torrent_list_with_priority(
+                Some(0.6),
+                "magnet",
+                None,
+                false,
+                false,
+                PriorityMode::Aa,
+            )
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].display_name, "rare.torrent");
     }
 }

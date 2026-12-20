@@ -31,5 +31,8 @@ services:
       # ATM_NO_DHT: "false"
       # ATM_DHT_BOOTSTRAP: "router.bittorrent.com:6881,dht.transmissionbt.com:6881,router.utorrent.com:6881"
       # Opt-in structured feed discovery (wayback:..., github:owner/repo[@path], ia:id, peer:https://...):
+      # Community ATor combined catalog example (Public Domain, compiled from .li + .gl snapshots):
+      # ATM_DISCOVER_SOURCES: "github:Project-ELYX/ATor@torrentlist_combined.json"
+      # Or Wayback CDX:
       # ATM_DISCOVER_SOURCES: "wayback:annas-archive.gl/dyn/torrents.json"
       ATM_DISCOVER_INTERVAL_HOURS: "12"

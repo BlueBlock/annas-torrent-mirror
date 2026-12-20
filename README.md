@@ -64,12 +64,15 @@ Open `http://localhost:8080`.
 
 # Poll explicit structured discovery sources (Wayback CDX, GitHub Releases/raw, Internet Archive, federated peers)
 ./annas-torrent-mirror discover --directory ./data \
-  --source "wayback:annas-archive.gl/dyn/torrents.json" \
+  --source "github:Project-ELYX/ATor@torrentlist_combined.json" \
   --source "peer:https://mirror.example/json"
 
 # Export verified .torrent files up to a TiB budget (e.g. 0.05 = ~50 GB; omit --max-tb for no limit)
 # directly into a BitTorrent client watch folder (e.g. qBittorrent)
 ./annas-torrent-mirror pack --directory ./data --max-tb 0.05 --out ./torrents --write-magnets ./magnets.txt
+
+# Use the archived Anna's Archive weighted+jittered priority formula to spread volunteers across endangered swarms
+./annas-torrent-mirror pack --directory ./data --max-tb 0.05 --priority aa --out ./torrents
 
 # Preview a seeding pack without writing files
 ./annas-torrent-mirror pack --directory ./data --max-tb 0.5 --dry-run
@@ -98,7 +101,7 @@ Mount your data directory to `/data` and configure feeds, trackers, and interval
 | `--torrents` | `ATM_MIRROR_TORRENTS` | `false` | Download and serve `.torrent` files from `/assets/torrents/{btih}.torrent` |
 | `--feed` | `ATM_FEEDS` | *(empty)* | Repeatable / comma-separated `torrents.json` paths, URLs, or `\|`-separated failover mirror lists |
 | `--torrent-dir` | `ATM_TORRENT_DIRS` | *(empty)* | Repeatable / comma-separated local directories of `.torrent` files |
-| `--tracker` | `ATM_TRACKERS` | `udp://tracker.opentrackr.org:1337/announce` | Fallback tracker URLs when a torrent has no trackers |
+| `--tracker` | `ATM_TRACKERS` | 5 public UDP trackers (`opentrackr`, `open.tracker.cl`, `tracker.torrent.eu.org`, `open.stealth.si`, `exodus.desync.com`) | Fallback tracker URLs when a torrent has no trackers |
 | `--feed-interval-hours` | `ATM_FEED_INTERVAL_HOURS` | `24` | Periodic feed refresh interval (`0` = once on startup) |
 | `--scrape-interval-mins` | `ATM_SCRAPE_INTERVAL_MINS` | `30` | Background tracker scrape interval (`0` = disabled) |
 | `--scrape-concurrency` | `ATM_SCRAPE_CONCURRENCY` | `8` | Max concurrent tracker scrape workers |
@@ -121,8 +124,8 @@ Mount your data directory to `/data` and configure feeds, trackers, and interval
 - `GET /json` — Full catalog export in `torrents.json` schema (enables mirror-to-mirror federation)
 - `GET /api/stats` — Summary catalog statistics, local `.torrent` mirror coverage, and discovery checkpoints (JSON)
 - `GET /healthz` — Service & database health check
-- `POST /generate-torrent-list` — Prioritized seeding list (`maxTB` optional/blank for no limit, `listType=magnet|torrent|both`, `format=json|xml|txt|zip`, optional `group`, `includeZeroSeeders`)
-- `GET /dyn/generate_torrents` — Drop-in GET seeding list (`?max_tb=0.05&format=json|xml|txt|zip`, blank `max_tb` for no limit) returning `url`, sanitized `display_name`, and `torrent_size` for companion downloaders and `curl`
+- `POST /generate-torrent-list` — Prioritized seeding list (`maxTB` optional/blank for no limit, `listType=magnet|torrent|both`, `format=json|xml|txt|zip`, optional `group`, `includeZeroSeeders`, `priority=seeders|aa`)
+- `GET /dyn/generate_torrents` — Drop-in GET seeding list (`?max_tb=0.05&format=json|xml|txt|zip&priority=seeders|aa`, blank `max_tb` for no limit) returning `url`, sanitized `display_name`, and `torrent_size` for companion downloaders and `curl`
 - `GET /assets/*` — Embedded offline assets & validated mirrored `.torrent` files
 
 ## Development

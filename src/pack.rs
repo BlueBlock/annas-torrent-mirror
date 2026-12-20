@@ -10,7 +10,7 @@ use tracing::warn;
 use crate::db::SqliteStore;
 use crate::ingest::{atomic_write_file, download_verified_torrent, verify_torrent_bytes};
 use crate::models::{
-    GeneratedTorrentEntry, format_data_size, is_safe_http_url, normalize_btih,
+    GeneratedTorrentEntry, PriorityMode, format_data_size, is_safe_http_url, normalize_btih,
     unique_torrent_filename,
 };
 
@@ -21,6 +21,7 @@ pub struct PackOptions {
     pub max_tb: Option<f64>,
     pub group: Option<String>,
     pub include_zero_seeders: bool,
+    pub priority: PriorityMode,
     pub local_only: bool,
     pub write_magnets: Option<PathBuf>,
     pub concurrency: usize,
@@ -63,8 +64,16 @@ pub async fn pack_seeding_torrents(
         let max_tb = opts.max_tb;
         let group = opts.group.clone();
         let include_zero = opts.include_zero_seeders;
+        let priority = opts.priority;
         tokio::task::spawn_blocking(move || {
-            store.generate_torrent_list(max_tb, "both", group.as_deref(), include_zero, false)
+            store.generate_torrent_list_with_priority(
+                max_tb,
+                "both",
+                group.as_deref(),
+                include_zero,
+                false,
+                priority,
+            )
         })
         .await??
     };

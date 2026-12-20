@@ -20,6 +20,8 @@
       {% if torrent.aa_currently_seeding %}<span class="tag tag-ok">AA seeding</span>{% endif %}
       {% if torrent.obsolete %}<span class="tag tag-warn">obsolete</span>{% endif %}
       {% if torrent.embargo %}<span class="tag tag-warn">embargo</span>{% endif %}
+      {% if torrent.is_stuck %}<span class="tag tag-danger">stuck (0 seeders, active leechers)</span>{% endif %}
+      {% if !torrent.seeder_delta_label.is_empty() %}<span class="tag {% if torrent.is_dropping %}tag-warn{% else %}tag-ok{% endif %}">{{ torrent.seeder_delta_label }} since prev scrape</span>{% endif %}
       {% if torrent.partially_broken %}<span class="tag tag-danger">partially broken</span>{% endif %}
     </div>
   </div>
@@ -44,7 +46,7 @@
     <div class="ledger-cell">
       <div class="ledger-label"><span class="dot dot-{{ torrent.status_level }}"></span> Seeders</div>
       <div class="ledger-value">{{ torrent.formatted_seeders }}</div>
-      <div class="ledger-sub">Tier: {{ torrent.status_level }}</div>
+      <div class="ledger-sub">Tier: {{ torrent.status_level }}{% if !torrent.seeder_delta_label.is_empty() %} &middot; {{ torrent.seeder_delta_label }}{% endif %}</div>
     </div>
     <div class="ledger-cell">
       <div class="ledger-label">Leechers</div>
