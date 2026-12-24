@@ -12,7 +12,7 @@ readme = "README.md"
 anyhow = "1"
 askama = "0.16"
 axum = "0.8"
-jiff = { version = "0.2", default-features = false, features = ["std"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
