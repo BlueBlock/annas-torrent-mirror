@@ -136,7 +136,7 @@ async fn fetch_feed_bytes(
     }
 
     info!(feed = candidate, "fetching remote JSON catalog feed");
-    let resp = client
+    let mut resp = client
         .get(candidate)
         .send()
         .await
@@ -145,11 +145,25 @@ async fn fetch_feed_bytes(
     if !status.is_success() {
         bail!("feed {candidate} returned HTTP {status}");
     }
-    Ok(resp
-        .bytes()
+    let max_bytes = json_feed::MAX_JSON_FEED_DECOMPRESSED_BYTES;
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        bail!("feed {candidate} exceeds {max_bytes} byte limit");
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
         .with_context(|| format!("reading response body from {candidate}"))?
-        .to_vec())
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            bail!("feed {candidate} exceeds {max_bytes} byte limit");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// Recursively scan a local directory for `*.torrent` files, parse them with pure-Rust bencode,

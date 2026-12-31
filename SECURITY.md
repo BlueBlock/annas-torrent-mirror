@@ -45,3 +45,10 @@ Security reports are especially welcome for:
   - Dependencies are locked in `Cargo.lock` and audited by `cargo-deny` (advisories, yanked crates, wildcards, licenses, and registry sources).
   - All GitHub Actions are commit-SHA pinned and audited by `zizmor`, CodeQL, and OpenSSF Scorecard; Dependabot enforces a 7-day cooldown on routine updates.
   - Container images are scanned with Trivy (`HIGH`/`CRITICAL` vulnerabilities and secrets) in CI, and releases publish SLSA build provenance attestations.
+
+## Ownership & Supply-Chain Stewardship
+
+- **Not for sale / no silent handoffs:** I will never quietly sell, monetize, or transfer ownership of this repository, its GHCR container namespace, or its release pipelines.
+- **Public advance notice:** Before adding another maintainer with commit or release access, or transferring ownership, I will announce it publicly in a pinned GitHub issue and in release notes ahead of time.
+- **Archive cleanly over unvetted handover:** If I ever step away without a vetted, publicly announced successor, I will archive this repository cleanly so anyone can inspect and fork it openly rather than handing control to an unknown third party.
+- **Verifiable releases & signed provenance:** Official release binaries and multi-arch container images are built exclusively in GitHub Actions with SLSA build provenance attestations and `SHA256SUMS.txt` (never uploaded manually), my commits and release tags are cryptographically SSH-signed (`Verified` on GitHub), and container users can pin images by immutable `@sha256:` digest for strict reproducibility.

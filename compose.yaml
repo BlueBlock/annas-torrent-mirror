@@ -33,6 +33,8 @@ services:
       # Opt-in structured feed discovery (wayback:..., github:owner/repo[@path], ia:id, peer:https://...):
       # Community ATor combined catalog example (Public Domain, compiled from .li + .gl snapshots):
       # ATM_DISCOVER_SOURCES: "github:Project-ELYX/ATor@torrentlist_combined.json"
+      # Or Many Copies Swarm daily directory (.json.gz supported natively with ETag deduplication):
+      # ATM_DISCOVER_SOURCES: "peer:https://swarm.manycopies.org/release/archive-directory.json.gz"
       # Or Wayback CDX:
       # ATM_DISCOVER_SOURCES: "wayback:annas-archive.gl/dyn/torrents.json"
       ATM_DISCOVER_INTERVAL_HOURS: "12"

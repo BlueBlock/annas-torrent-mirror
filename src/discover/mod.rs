@@ -429,7 +429,8 @@ async fn discover_github_release(
 
     for asset in assets {
         let lower = asset.name.to_ascii_lowercase();
-        let is_json = lower.ends_with(".json") && lower.contains("torrent");
+        let is_json = (lower.ends_with(".json") || lower.ends_with(".json.gz"))
+            && (lower.contains("torrent") || lower.contains("directory"));
         let is_torrent = lower.ends_with(".torrent");
         if !is_json && !is_torrent {
             continue;
@@ -641,7 +642,8 @@ async fn discover_ia_item(
 
     for file in files {
         let lower = file.name.to_ascii_lowercase();
-        let is_json = lower.ends_with(".json") && lower.contains("torrent");
+        let is_json = (lower.ends_with(".json") || lower.ends_with(".json.gz"))
+            && (lower.contains("torrent") || lower.contains("directory"));
         let is_torrent = lower.ends_with(".torrent") && !lower.ends_with("_archive.torrent");
         if !is_json && !is_torrent {
             continue;

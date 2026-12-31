@@ -13,7 +13,7 @@ Clean-room Rust rewrite of `AnnasTorrentMirror` (originally inspired by `teamcol
 - `src/discover/mod.rs` — Opt-in structured feed discovery worker supporting Wayback Machine CDX snapshots, GitHub Releases / raw manifests, Internet Archive item metadata, and federated `/json` peers with ETag/digest deduplication.
 - `src/metadata/` — Pure-Rust BEP 15/HTTP peer discovery (`peers.rs`), bounded iterative BEP 5 DHT `get_peers` fallback (`dht.rs`), BEP 10/BEP 9 `ut_metadata` metadata-only fetcher (`bep9.rs`), and SHA-1-verified atomic `.torrent` materializer (`mod.rs`).
 - `src/ingest/bencode.rs` — Bounds-checked, stack-limited pure-Rust bencode parser & BEP 3 SHA-1 `btih` infohash calculator for `.torrent` files.
-- `src/ingest/json_feed.rs` — Forgiving `torrents.json` parser (raw array or `{ "torrents": [...] }`).
+- `src/ingest/json_feed.rs` — Forgiving `torrents.json` & Many Copies `archive-directory.json.gz` parser (plain JSON or bounded gzip, raw array or `{ "torrents": [...] }`).
 - `src/ingest/mod.rs` — Multi-source orchestrator for local/HTTP JSON feeds (including `|`-separated mirror failover), recursive `.torrent` directories, and SHA-1-verified atomic `.torrent` mirroring.
 - `src/scraper/udp.rs` — Pure-Rust async BEP 15 UDP tracker connect + batched multi-infohash scrape.
 - `src/scraper/http.rs` — Async BEP 48 HTTP/HTTPS tracker scrape (`/announce` → `/scrape`) + bencode response parser.

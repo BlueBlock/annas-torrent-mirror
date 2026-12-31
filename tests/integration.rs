@@ -1187,3 +1187,170 @@ async fn triage_badges_and_aa_priority_endpoint_work() {
     assert_eq!(json.as_array().unwrap().len(), 1);
     assert_eq!(json[0]["btih"], btih);
 }
+
+#[tokio::test]
+async fn manycopies_gzip_feed_and_peer_discovery_work() {
+    use std::io::Write;
+
+    use axum::http::{HeaderMap, header};
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    use annas_torrent_mirror::discover::{DiscoverOptions, run_discovery_pass};
+
+    let payload_json = br#"[
+        {
+            "hash": "3474b8f53a391ab6a5038201c7ce03504a6ff9c1",
+            "name": "duxiu_books.torrent",
+            "source": "duxiu",
+            "category": "books",
+            "listedBytes": 300041959507,
+            "historical": false,
+            "flagged": false,
+            "size": 300041959507,
+            "magnet": "magnet:?xt=urn:btih:3474b8f53a391ab6a5038201c7ce03504a6ff9c1",
+            "torrent": "https://swarm.manycopies.org/release/torrents/3474b8f53a391ab6a5038201c7ce03504a6ff9c1.torrent"
+        },
+        {
+            "hash": "91b283d7d5c301ddd27b0e7cf8755d264def6db0",
+            "name": "manycopies-pmc-02ed59f3d73660892235.zip",
+            "source": "pmc",
+            "category": "papers",
+            "listedBytes": 985078099,
+            "historical": false,
+            "flagged": false,
+            "size": 985078099,
+            "magnet": "magnet:?xt=urn:btih:91b283d7d5c301ddd27b0e7cf8755d264def6db0",
+            "torrent": "https://swarm.manycopies.org/release/torrents/91b283d7d5c301ddd27b0e7cf8755d264def6db0.torrent",
+            "url": "https://swarm.manycopies.org/volumes/manycopies-pmc-02ed59f3d73660892235.zip"
+        },
+        {
+            "hash": "47ac1ce69f07fb667fe364abf2961ffc90d81a64",
+            "name": "old_meta.torrent",
+            "source": "duxiu",
+            "category": "metadata",
+            "listedBytes": 10015727486,
+            "historical": true,
+            "flagged": false,
+            "size": null,
+            "magnet": "magnet:?xt=urn:btih:47ac1ce69f07fb667fe364abf2961ffc90d81a64"
+        },
+        {
+            "hash": "a26abb4fb5680ddf1a78d24d3ae68ddc271f44b3",
+            "name": "Flagged Item",
+            "source": "game_candidates",
+            "category": "software",
+            "listedBytes": 2029999999,
+            "historical": false,
+            "flagged": true,
+            "size": null,
+            "magnet": "magnet:?xt=urn:btih:a26abb4fb5680ddf1a78d24d3ae68ddc271f44b3"
+        }
+    ]"#;
+
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(payload_json).unwrap();
+    let gz_bytes = Arc::new(enc.finish().unwrap());
+
+    // Serve as `Content-Type: application/gzip` (no Content-Encoding) with ETag support.
+    let gz_for_route = gz_bytes.clone();
+    let app = Router::new().route(
+        "/release/archive-directory.json.gz",
+        get(move |headers: HeaderMap| {
+            let gz = gz_for_route.clone();
+            async move {
+                if headers
+                    .get(header::IF_NONE_MATCH)
+                    .and_then(|v| v.to_str().ok())
+                    == Some("\"mc-v1\"")
+                {
+                    return (StatusCode::NOT_MODIFIED, HeaderMap::new(), Vec::new());
+                }
+                let mut out_headers = HeaderMap::new();
+                out_headers.insert(header::CONTENT_TYPE, "application/gzip".parse().unwrap());
+                out_headers.insert(header::ETAG, "\"mc-v1\"".parse().unwrap());
+                (StatusCode::OK, out_headers, (*gz).clone())
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let store = SqliteStore::open(&tmp.path().join("torrents.db")).unwrap();
+    let client = build_http_client().unwrap();
+    let peer_source = format!("peer:http://{addr}/release/archive-directory.json.gz");
+
+    // Pass 1: discovers and ingests all 4 entries from gzipped Many Copies directory.
+    let pass1 = run_discovery_pass(
+        &client,
+        &store,
+        std::slice::from_ref(&peer_source),
+        &DiscoverOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pass1.sources_updated, 1);
+    assert_eq!(pass1.torrents_upserted, 4);
+
+    // Pass 2: ETag 304 skips re-ingestion cleanly.
+    let pass2 = run_discovery_pass(
+        &client,
+        &store,
+        std::slice::from_ref(&peer_source),
+        &DiscoverOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pass2.sources_unchanged, 1);
+    assert_eq!(pass2.sources_updated, 0);
+
+    // Summary counts only the 2 non-historical, non-flagged torrents as active.
+    let summary = store.fetch_catalog_summary().unwrap();
+    assert_eq!(summary.total_torrents, 4);
+    assert_eq!(summary.active_torrents, 2);
+
+    // Verify PMC entry keeps `.torrent` URL (not payload `.zip` URL) and metadata/flagged flags.
+    let pmc = store
+        .fetch_torrent_by_btih("91b283d7d5c301ddd27b0e7cf8755d264def6db0")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pmc.top_level_group_name, "papers");
+    assert_eq!(pmc.group_name, "pmc");
+    assert!(pmc.url.ends_with(".torrent"));
+    assert!(!pmc.url.ends_with(".zip"));
+
+    let meta = store
+        .fetch_torrent_by_btih("47ac1ce69f07fb667fe364abf2961ffc90d81a64")
+        .unwrap()
+        .unwrap();
+    assert!(meta.is_metadata);
+    assert!(meta.obsolete);
+
+    let flagged = store
+        .fetch_torrent_by_btih("a26abb4fb5680ddf1a78d24d3ae68ddc271f44b3")
+        .unwrap()
+        .unwrap();
+    assert!(flagged.embargo);
+
+    // Local `.json.gz` file ingestion also works directly.
+    let local_gz = tmp.path().join("archive-directory.json.gz");
+    std::fs::write(&local_gz, gz_bytes.as_ref()).unwrap();
+    let local_store = SqliteStore::open(&tmp.path().join("local.db")).unwrap();
+    let local_summary = ingest_json_feed(
+        &client,
+        &local_store,
+        local_gz.to_str().unwrap(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(local_summary.torrents_upserted, 4);
+
+    server.abort();
+}

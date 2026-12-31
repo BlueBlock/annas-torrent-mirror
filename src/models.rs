@@ -447,9 +447,9 @@ pub fn parse_timestamp(s: &str) -> Option<Timestamp> {
 
     // Naive ISO / SQLite CURRENT_TIMESTAMP formats assumed UTC.
     if let Ok(dt) = civil::DateTime::from_str(trimmed)
-        && let Ok(zoned) = dt.to_zoned(TimeZone::UTC)
+        && let Ok(ts) = TimeZone::UTC.to_timestamp(dt)
     {
-        return Some(zoned.timestamp());
+        return Some(ts);
     }
 
     None

@@ -4,7 +4,14 @@ A self-hosted, single-binary archival torrent catalog, multi-tracker health moni
 
 Originally inspired by [teamcoltra/AnnasTorrentMirror](https://github.com/teamcoltra/AnnasTorrentMirror), this maintained fork is a clean-room Rust rewrite designed to keep working cleanly without relying on a single central upstream website:
 
-- **Multi-source ingestion with mirror failover:** Import archived `torrents.json` snapshots (local files, community mirror URLs, or `|`-separated failover mirror lists), drop in new `.torrent` files directly (parsed with pure-Rust bencode + SHA-1 `btih` hashing), or migrate/import legacy `torrents.db` SQLite databases automatically on startup.
+> **Maintenance Mode & Looking to Donate Spare Disk Space?**
+> This project is in **low-effort maintenance mode** (dependency/security updates and critical fixes) while focusing on what it does best: live multi-tracker swarm health monitoring, pure-Rust `.torrent` metadata archival (BEP 9 / DHT), and whole-torrent watch-folder seeding for NAS/seedbox operators.
+>
+> If you simply want to donate spare disk space to help preserve the archive — especially if you have 25–250 GB free and want coordinated coverage across large 100–300+ GB torrents via partial piece-ranges — check out **[Many Copies Swarm](https://swarm.manycopies.org/)** (MIT-licensed, independently runnable). `AnnasTorrentMirror` natively ingests Many Copies' daily `archive-directory.json.gz` so you can also monitor live tracker health across that catalog.
+>
+> **BitTorrent Privacy Note:** Joining BitTorrent swarms exposes your IP address to other peers (and Tor Browser does not route external BitTorrent clients). Route torrent traffic through a VPN or seedbox if you need IP privacy.
+
+- **Multi-source ingestion with mirror failover:** Import archived `torrents.json` snapshots or Many Copies `archive-directory.json.gz` directories (plain JSON or `.json.gz`, local files, community mirror URLs, or `|`-separated failover mirror lists), drop in new `.torrent` files directly (parsed with pure-Rust bencode + SHA-1 `btih` hashing), or migrate/import legacy `torrents.db` SQLite databases automatically on startup.
 - **Concurrent multi-tracker scraping:** Pure-Rust async BEP 15 UDP and BEP 48 HTTP/HTTPS tracker scraping using each torrent's magnet/embedded trackers plus configurable fallbacks.
 - **Stats-preserving catalog updates:** Re-importing feeds never wipes out your locally scraped seeder/leecher counts.
 - **Compact SQLite storage:** Bundled SQLite (no external C/GCC toolchain required), WAL mode, indexed queries, and automatic daily history rollups so long-running instances stay fast.
@@ -28,8 +35,9 @@ The resulting binary is at `target/release/annas-torrent-mirror` (`.exe` on Wind
 Import from an archived `torrents.json` file, a remote community mirror URL, a directory of new `.torrent` files, or a legacy Go `torrents.db`:
 
 ```bash
-# Import a local torrents.json snapshot
+# Import a local torrents.json or gzipped Many Copies archive-directory.json.gz snapshot
 ./annas-torrent-mirror import --directory ./data --json ./torrents.json
+./annas-torrent-mirror import --directory ./data --json https://swarm.manycopies.org/release/archive-directory.json.gz
 
 # Import new .torrent files directly from a folder
 ./annas-torrent-mirror import --directory ./data --torrent-dir ./new-torrents --group community
@@ -62,10 +70,10 @@ Open `http://localhost:8080`.
 # Materialize missing .torrent files directly from BitTorrent swarm peers via BEP 9 (metadata only, zero payload)
 ./annas-torrent-mirror fetch-metadata --directory ./data --limit 50 --concurrency 4
 
-# Poll explicit structured discovery sources (Wayback CDX, GitHub Releases/raw, Internet Archive, federated peers)
+# Poll explicit structured discovery sources (Wayback CDX, GitHub Releases/raw, Internet Archive, federated peers / Many Copies)
 ./annas-torrent-mirror discover --directory ./data \
   --source "github:Project-ELYX/ATor@torrentlist_combined.json" \
-  --source "peer:https://mirror.example/json"
+  --source "peer:https://swarm.manycopies.org/release/archive-directory.json.gz"
 
 # Export verified .torrent files up to a TiB budget (e.g. 0.05 = ~50 GB; omit --max-tb for no limit)
 # directly into a BitTorrent client watch folder (e.g. qBittorrent)
@@ -135,6 +143,11 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
+
+## Security & Stewardship
+
+- See [SECURITY.md](SECURITY.md) for vulnerability reporting and security architecture highlights.
+- **Ownership & Supply-Chain Stewardship:** This repository is not for sale and will never undergo a silent handover — see [SECURITY.md#ownership--supply-chain-stewardship](SECURITY.md#ownership--supply-chain-stewardship) for my public-notice, archival, and signed-release commitments.
 
 ## License
 
